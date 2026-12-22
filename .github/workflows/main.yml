@@ -22,18 +22,30 @@ jobs:
       - name: Setup Node.js 24
         uses: actions/setup-node@v4
         with:
-          node-version: 24
+          node-version: '24'
 
       - name: Setup Java 21
         uses: actions/setup-java@v4
         with:
-          distribution: temurin
-          java-version: 21
+          distribution: 'temurin'
+          java-version: '21'
 
-      - name: Setup Android SDK
-        uses: android-actions/setup-android@v3
+      - name: Verify pre-installed Android SDK & install API level if needed
+        run: |
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "Node: $(node -v) | NPM: $(npm -v)"
+          echo "Java: $(java -version 2>&1 | head -n 1)"
+          echo "SDK dir exists: $(test -d "$SDK_ROOT" && echo yes || echo no)"
+          SDKMANAGER="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
+          if [ -x "$SDKMANAGER" ]; then
+            yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
+          else
+            echo "cmdline-tools/latest/bin/sdkmanager not found at $SDKMANAGER; using pre-installed SDK packages"
+          fi
 
-      - name: Install dependencies
+      - name: Install npm dependencies
         run: npm install --no-audit --no-fund --legacy-peer-deps
 
       - name: Build web app (dist/)
@@ -46,12 +58,15 @@ jobs:
           fi
           npx cap sync android
 
-      - name: Add camera, microphone & internet permissions
+      - name: Ensure Android camera, microphone & internet permissions
         run: |
           node --input-type=commonjs -e '
           const fs = require("fs");
           const manifestPath = "android/app/src/main/AndroidManifest.xml";
-          if (!fs.existsSync(manifestPath)) process.exit(0);
+          if (!fs.existsSync(manifestPath)) {
+            console.log("AndroidManifest.xml not found, skipping.");
+            process.exit(0);
+          }
           let xml = fs.readFileSync(manifestPath, "utf8");
           const perms = [
             "android.permission.INTERNET",
@@ -68,14 +83,17 @@ jobs:
             xml = xml.replace("</manifest>", `${missing}\n</manifest>`);
             fs.writeFileSync(manifestPath, xml, "utf8");
             console.log("Injected Android permissions:\n" + missing);
+          } else {
+            console.log("All required Android permissions already present.");
           }
           '
 
-      - name: Build debug APK with Gradle
+      - name: Ensure Android local.properties & build debug APK
         working-directory: android
         run: |
+          echo "sdk.dir=$ANDROID_HOME" > local.properties
           chmod +x gradlew
-          ./gradlew assembleDebug --no-daemon
+          ./gradlew assembleDebug --no-daemon --stacktrace
 
       - name: Verify APK output
         run: ls -lh android/app/build/outputs/apk/debug/app-debug.apk
