@@ -1,0 +1,635 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Camera,
+  ClipboardList,
+  Film,
+  Radio,
+  Share2,
+  Users,
+} from 'lucide-react';
+import type {
+  AppBootstrapPayload,
+  BallEvent,
+  BroadcastGraphicEvent,
+  ExtraType,
+  HighlightCategory,
+  HighlightClip,
+  Match,
+  MatchFormat,
+  Player,
+  StreamOverlaySettings,
+  StreamSession,
+  StudioTab,
+  Team,
+  WicketType,
+} from './shared/types.ts';
+import { computeInningsSummary } from './shared/scoringEngine.ts';
+import { useMatchSocket } from './hooks/useMatchSocket.ts';
+import { OfflineIndicator, PWAInstallButton } from './components/PWAWidgets.tsx';
+import { BroadcastGraphicOverlay } from './components/BroadcastScorebug.tsx';
+import { ScoringDashboard } from './components/ScoringDashboard.tsx';
+import { CameraBroadcastView } from './components/CameraBroadcastView.tsx';
+import { StreamControlView } from './components/StreamControlView.tsx';
+import { HighlightsView } from './components/HighlightsView.tsx';
+import { TeamsView } from './components/TeamsView.tsx';
+import { LiveViewerPage } from './components/LiveViewerPage.tsx';
+
+const DEFAULT_OVERLAY: StreamOverlaySettings = {
+  showScorebug: true,
+  showTicker: true,
+  showPartnershipBar: true,
+  showRunRateBadge: true,
+  lowerThirdTheme: 'obsidian',
+};
+
+export default function App() {
+  const [viewerMatchId, setViewerMatchId] = useState<string | null>(() => {
+    const params = new URLSearchParams(window.location.search);
+    return params.get('live');
+  });
+
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [tab, setTab] = useState<StudioTab>('score');
+
+  const [teams, setTeams] = useState<Team[]>([]);
+  const [matches, setMatches] = useState<Match[]>([]);
+  const [highlights, setHighlights] = useState<HighlightClip[]>([]);
+  const [streamSessions, setStreamSessions] = useState<Record<string, StreamSession>>({});
+  const [activeMatchId, setActiveMatchId] = useState<string | null>(null);
+  const [activeGraphic, setActiveGraphic] = useState<BroadcastGraphicEvent | null>(null);
+  const [toast, setToast] = useState<string | null>(null);
+
+  const graphicTimerRef = useRef<number | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
+
+  const showToast = useCallback((msg: string) => {
+    setToast(msg);
+    if (toastTimerRef.current !== null) window.clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = window.setTimeout(() => setToast(null), 2400);
+  }, []);
+
+  const flashGraphic = useCallback((graphic: BroadcastGraphicEvent) => {
+    setActiveGraphic(graphic);
+    if (graphicTimerRef.current !== null) window.clearTimeout(graphicTimerRef.current);
+    graphicTimerRef.current = window.setTimeout(() => {
+      setActiveGraphic((cur) => (cur?.id === graphic.id ? null : cur));
+    }, 3300);
+  }, []);
+
+  const fetchBootstrap = useCallback(async () => {
+    try {
+      setLoadError(null);
+      const res = await fetch('/api/bootstrap');
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = (await res.json()) as AppBootstrapPayload;
+      setTeams(data.teams);
+      setMatches(data.matches);
+      setHighlights(data.highlights);
+      setStreamSessions(data.streamSessions);
+      setActiveMatchId((cur) =>
+        cur && data.matches.some((m) => m.id === cur) ? cur : data.matches[0]?.id ?? null
+      );
+    } catch (err) {
+      setLoadError(err instanceof Error ? err.message : 'Unable to reach studio backend.');
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!viewerMatchId) {
+      fetchBootstrap();
+    }
+  }, [viewerMatchId, fetchBootstrap]);
+
+  const upsertMatch = useCallback((updated: Match) => {
+    setMatches((prev) => {
+      const idx = prev.findIndex((m) => m.id === updated.id);
+      if (idx === -1) return [updated, ...prev];
+      const next = [...prev];
+      next[idx] = updated;
+      return next;
+    });
+  }, []);
+
+  // Real WebSocket live sync for studio desk
+  const { status: socketStatus } = useMatchSocket({
+    matchId: viewerMatchId ? null : activeMatchId,
+    role: 'studio',
+    onMatchState: upsertMatch,
+    onGraphic: flashGraphic,
+    onStreamStatus: (session) =>
+      setStreamSessions((prev) => ({ ...prev, [session.matchId]: session })),
+    onHighlightCreated: (clip) =>
+      setHighlights((prev) => (prev.some((h) => h.id === clip.id) ? prev : [clip, ...prev])),
+    onViewerCount: (count) => {
+      if (!activeMatchId) return;
+      setStreamSessions((prev) => ({
+        ...prev,
+        [activeMatchId]: {
+          ...(prev[activeMatchId] ?? {
+            matchId: activeMatchId,
+            isLive: false,
+            platform: 'link',
+            destinationLabel: 'Live Score Link',
+            rtmpConfigured: false,
+            viewerCount: count,
+            overlay: DEFAULT_OVERLAY,
+          }),
+          viewerCount: count,
+        },
+      }));
+    },
+  });
+
+  const teamsById = useMemo(
+    () => Object.fromEntries(teams.map((t) => [t.id, t])),
+    [teams]
+  );
+
+  const activeMatch = useMemo(
+    () => matches.find((m) => m.id === activeMatchId) ?? matches[0] ?? null,
+    [matches, activeMatchId]
+  );
+
+  const summary = useMemo(
+    () =>
+      activeMatch
+        ? computeInningsSummary(activeMatch, activeMatch.currentInningsIndex, teamsById)
+        : null,
+    [activeMatch, teamsById]
+  );
+
+  const activeStreamSession: StreamSession = useMemo(
+    () =>
+      (activeMatch && streamSessions[activeMatch.id]) || {
+        matchId: activeMatch?.id ?? '',
+        isLive: false,
+        platform: 'link',
+        destinationLabel: 'Live Score Link',
+        rtmpConfigured: false,
+        viewerCount: 0,
+        overlay: DEFAULT_OVERLAY,
+      },
+    [activeMatch, streamSessions]
+  );
+
+  const activeHighlights = useMemo(
+    () => highlights.filter((h) => h.matchId === activeMatch?.id),
+    [highlights, activeMatch]
+  );
+
+  // If URL has ?live=<matchId>, render clean spectator Live Score Link page
+  if (viewerMatchId) {
+    return (
+      <LiveViewerPage
+        matchId={viewerMatchId}
+        onExit={() => {
+          const url = new URL(window.location.href);
+          url.searchParams.delete('live');
+          window.history.replaceState({}, '', url.pathname + url.search);
+          setViewerMatchId(null);
+        }}
+      />
+    );
+  }
+
+  // ---- API Mutation Handlers ----
+  const handleRecordBall = async (payload: {
+    runsOffBat: number;
+    extras?: number;
+    extraType?: ExtraType;
+    isWicket?: boolean;
+    wicketType?: WicketType;
+    dismissedPlayerId?: string;
+    fielderName?: string;
+    nextBatterId?: string;
+  }) => {
+    if (!activeMatch) return;
+    setBusy(true);
+    try {
+      const res = await fetch(`/api/matches/${activeMatch.id}/ball`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      if (!res.ok) throw new Error('Failed to save ball');
+      const data = await res.json();
+      if (data.match) upsertMatch(data.match);
+      if (data.graphic) flashGraphic(data.graphic);
+      if (data.autoHighlight) {
+        setHighlights((prev) =>
+          prev.some((h) => h.id === data.autoHighlight.id)
+            ? prev
+            : [data.autoHighlight, ...prev]
+        );
+      }
+    } catch {
+      showToast('Could not record delivery — check connection.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleUndo = async () => {
+    if (!activeMatch) return;
+    setBusy(true);
+    try {
+      const res = await fetch(`/api/matches/${activeMatch.id}/undo`, { method: 'POST' });
+      if (res.ok) {
+        const data = await res.json();
+        if (data.match) upsertMatch(data.match);
+        if (data.undoneBall) {
+          setHighlights((prev) => prev.filter((h) => h.ballId !== data.undoneBall.id));
+        }
+        showToast('Last ball undone');
+      }
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleAction = async (action: string, data: Record<string, unknown> = {}) => {
+    if (!activeMatch) return;
+    setBusy(true);
+    try {
+      const res = await fetch(`/api/matches/${activeMatch.id}/action`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action, ...data }),
+      });
+      if (res.ok) {
+        const result = await res.json();
+        if (result.match) upsertMatch(result.match);
+        if (result.graphic) flashGraphic(result.graphic);
+      }
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleEditBall = async (ballId: string, patch: Partial<BallEvent>) => {
+    if (!activeMatch) return;
+    const res = await fetch(`/api/matches/${activeMatch.id}/ball/${ballId}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(patch),
+    });
+    if (res.ok) {
+      const data = await res.json();
+      if (data.match) upsertMatch(data.match);
+      showToast('Delivery updated');
+    }
+  };
+
+  const handleCreateHighlight = async (payload: {
+    title: string;
+    category: HighlightCategory;
+    durationSec?: number;
+    thumbnailUrl?: string;
+    notes?: string;
+  }) => {
+    if (!activeMatch) return;
+    const res = await fetch(`/api/matches/${activeMatch.id}/highlights`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    if (res.ok) {
+      const clip = (await res.json()) as HighlightClip;
+      setHighlights((prev) => (prev.some((h) => h.id === clip.id) ? prev : [clip, ...prev]));
+      showToast('Highlight clip saved');
+    }
+  };
+
+  const handleUpdateHighlight = async (id: string, patch: Partial<HighlightClip>) => {
+    if (!activeMatch) return;
+    const res = await fetch(`/api/matches/${activeMatch.id}/highlights/${id}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(patch),
+    });
+    if (res.ok) {
+      const updated = (await res.json()) as HighlightClip;
+      setHighlights((prev) => prev.map((h) => (h.id === id ? updated : h)));
+      showToast('Highlight clip trimmed');
+    }
+  };
+
+  const handleDeleteHighlight = async (id: string) => {
+    if (!activeMatch) return;
+    const res = await fetch(`/api/matches/${activeMatch.id}/highlights/${id}`, {
+      method: 'DELETE',
+    });
+    if (res.ok) {
+      setHighlights((prev) => prev.filter((h) => h.id !== id));
+    }
+  };
+
+  const handleUpdateStreamSession = async (patch: {
+    isLive?: boolean;
+    platform?: StreamSession['platform'];
+    destinationLabel?: string;
+    hasStreamKey?: boolean;
+    overlay?: Partial<StreamOverlaySettings>;
+  }) => {
+    if (!activeMatch) return;
+    const res = await fetch('/api/stream/session', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ matchId: activeMatch.id, ...patch }),
+    });
+    if (res.ok) {
+      const updated = (await res.json()) as StreamSession;
+      setStreamSessions((prev) => ({ ...prev, [activeMatch.id]: updated }));
+      if (patch.isLive === true) showToast('Broadcast is now LIVE');
+      if (patch.isLive === false) showToast('Broadcast ended');
+    }
+  };
+
+  const handleCreateTeam = async (payload: {
+    name: string;
+    shortName: string;
+    accentColor: string;
+    city?: string;
+    players: Array<Omit<Player, 'id'>>;
+  }) => {
+    const res = await fetch('/api/teams', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    if (res.ok) {
+      const created = (await res.json()) as Team;
+      setTeams((prev) => [created, ...prev]);
+      showToast(`Created ${created.name}`);
+    }
+  };
+
+  const handleUpdateTeam = async (teamId: string, patch: Partial<Team>) => {
+    const res = await fetch(`/api/teams/${teamId}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(patch),
+    });
+    if (res.ok) {
+      const updated = (await res.json()) as Team;
+      setTeams((prev) => prev.map((t) => (t.id === teamId ? updated : t)));
+    }
+  };
+
+  const handleCreateMatch = async (payload: {
+    title: string;
+    venue: string;
+    format: MatchFormat;
+    oversPerInnings: number;
+    inningsPerTeam: number;
+    teamAId: string;
+    teamBId: string;
+    tossWinnerId: string;
+    tossDecision: 'bat' | 'bowl';
+  }) => {
+    const res = await fetch('/api/matches', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    if (res.ok) {
+      const created = (await res.json()) as Match;
+      setMatches((prev) => [created, ...prev]);
+      setActiveMatchId(created.id);
+      setTab('score');
+      showToast(`Match started: ${created.title}`);
+    }
+  };
+
+  const handleDeleteMatch = async (matchId: string) => {
+    const res = await fetch(`/api/matches/${matchId}`, { method: 'DELETE' });
+    if (res.ok) {
+      setMatches((prev) => {
+        const next = prev.filter((m) => m.id !== matchId);
+        if (activeMatchId === matchId) setActiveMatchId(next[0]?.id ?? null);
+        return next;
+      });
+      setHighlights((prev) => prev.filter((h) => h.matchId !== matchId));
+    }
+  };
+
+  const copyQuickShareLink = async () => {
+    if (!activeMatch) return;
+    const url = `${window.location.origin}/?live=${encodeURIComponent(activeMatch.id)}`;
+    try {
+      await navigator.clipboard.writeText(url);
+      showToast('Live Score Link copied');
+    } catch {
+      setTab('stream');
+    }
+  };
+
+  const navItems: Array<{ key: StudioTab; label: string; icon: typeof Radio }> = [
+    { key: 'score', label: 'Score', icon: ClipboardList },
+    { key: 'camera', label: 'Camera', icon: Camera },
+    { key: 'stream', label: 'Stream', icon: Radio },
+    { key: 'highlights', label: 'Highlights', icon: Film },
+    { key: 'teams', label: 'Teams', icon: Users },
+  ];
+
+  return (
+    <div className="min-h-screen bg-[#0A0D12] text-[#F4F6F9] flex flex-col">
+      {/* Compact Sticky Top Bar (1-row, clean 3-zone) */}
+      <header className="sticky top-0 z-30 h-14 bg-[#0A0D12]/92 backdrop-blur-md border-b border-white/10 px-4 sm:px-6 flex items-center justify-between gap-4">
+        <span className="font-display text-2xl font-bold tracking-tight text-white whitespace-nowrap shrink-0">
+          CricLive Studio
+        </span>
+
+        {/* Desktop top nav mirrors bottom mobile tabs */}
+        <nav className="hidden md:flex items-center gap-6 text-sm font-medium text-[#94A3B8]">
+          {navItems.map(({ key, label }) => (
+            <button
+              key={key}
+              type="button"
+              onClick={() => setTab(key)}
+              className={`whitespace-nowrap shrink-0 transition-colors cursor-pointer py-1 ${
+                tab === key
+                  ? 'text-white border-b-2 border-[#22C55E]'
+                  : 'hover:text-white border-b-2 border-transparent'
+              }`}
+            >
+              {label}
+            </button>
+          ))}
+        </nav>
+
+        <div className="flex items-center gap-2 shrink-0">
+          <PWAInstallButton />
+          <button
+            type="button"
+            onClick={copyQuickShareLink}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-[#16A34A] px-3 py-2 text-xs font-bold text-white hover:bg-[#15803D] transition-colors whitespace-nowrap shrink-0 cursor-pointer min-h-[38px]"
+          >
+            <Share2 className="w-3.5 h-3.5" />
+            <span className="hidden sm:inline">Live Link</span>
+          </button>
+        </div>
+      </header>
+
+      {/* Main Studio Content */}
+      <main className="flex-1 w-full max-w-6xl mx-auto px-3 sm:px-6 pt-4 pb-24 md:pb-8">
+        {loading ? (
+          <div className="py-20 text-center text-sm text-[#8E9AAF]">Loading studio workspace...</div>
+        ) : loadError ? (
+          <div className="rounded-2xl bg-[#DC2626]/15 border border-[#DC2626]/40 p-6 text-center space-y-3">
+            <div className="text-sm font-semibold text-white">Could not load match data ({loadError})</div>
+            <button
+              type="button"
+              onClick={fetchBootstrap}
+              className="px-4 py-2 rounded-xl bg-[#16A34A] text-white text-xs font-bold cursor-pointer"
+            >
+              Retry
+            </button>
+          </div>
+        ) : !activeMatch || !summary ? (
+          <TeamsView
+            teams={teams}
+            matches={matches}
+            activeMatchId={activeMatchId}
+            onSelectMatch={(id) => {
+              setActiveMatchId(id);
+              setTab('score');
+            }}
+            onCreateTeam={handleCreateTeam}
+            onUpdateTeam={handleUpdateTeam}
+            onCreateMatch={handleCreateMatch}
+            onDeleteMatch={handleDeleteMatch}
+          />
+        ) : (
+          <>
+            {tab === 'score' && (
+              <ScoringDashboard
+                match={activeMatch}
+                summary={summary}
+                teamsById={teamsById}
+                onRecordBall={handleRecordBall}
+                onUndo={handleUndo}
+                onAction={handleAction}
+                onEditBall={handleEditBall}
+                onMarkHighlight={() =>
+                  handleCreateHighlight({
+                    title: `Highlight · ${summary.totalRuns}/${summary.wickets} (${summary.oversDisplay} ov)`,
+                    category: 'custom',
+                    durationSec: 12,
+                  })
+                }
+                onOpenCamera={() => setTab('camera')}
+                busy={busy}
+              />
+            )}
+
+            {tab === 'camera' && (
+              <CameraBroadcastView
+                match={activeMatch}
+                summary={summary}
+                teamsById={teamsById}
+                streamSession={activeStreamSession}
+                activeGraphic={activeGraphic}
+                onQuickBall={(runsOffBat, extraType) =>
+                  handleRecordBall({ runsOffBat, extraType, extras: extraType ? 1 : 0 })
+                }
+                onMarkHighlight={(thumb, dur) =>
+                  handleCreateHighlight({
+                    title: `Camera Clip · ${summary.totalRuns}/${summary.wickets} (${summary.oversDisplay} ov)`,
+                    category: 'custom',
+                    thumbnailUrl: thumb,
+                    durationSec: dur ?? 12,
+                  })
+                }
+                onToggleLive={() =>
+                  handleUpdateStreamSession({ isLive: !activeStreamSession.isLive })
+                }
+              />
+            )}
+
+            {tab === 'stream' && (
+              <StreamControlView
+                match={activeMatch}
+                summary={summary}
+                teamsById={teamsById}
+                streamSession={activeStreamSession}
+                socketStatus={socketStatus}
+                onUpdateSession={handleUpdateStreamSession}
+                onTriggerGraphic={(g) => handleAction('trigger_graphic', { graphic: g })}
+                onOpenViewer={() => setViewerMatchId(activeMatch.id)}
+                onNavigateTab={(t) => setTab(t)}
+              />
+            )}
+
+            {tab === 'highlights' && (
+              <HighlightsView
+                highlights={activeHighlights}
+                onCreateHighlight={handleCreateHighlight}
+                onUpdateHighlight={handleUpdateHighlight}
+                onDeleteHighlight={handleDeleteHighlight}
+              />
+            )}
+
+            {tab === 'teams' && (
+              <TeamsView
+                teams={teams}
+                matches={matches}
+                activeMatchId={activeMatchId}
+                onSelectMatch={(id) => {
+                  setActiveMatchId(id);
+                  setTab('score');
+                }}
+                onCreateTeam={handleCreateTeam}
+                onUpdateTeam={handleUpdateTeam}
+                onCreateMatch={handleCreateMatch}
+                onDeleteMatch={handleDeleteMatch}
+              />
+            )}
+          </>
+        )}
+      </main>
+
+      {/* Global TV-style graphic overlay when triggered on Score tab */}
+      {tab !== 'camera' && activeGraphic && (
+        <div className="fixed inset-0 pointer-events-none z-40">
+          <BroadcastGraphicOverlay graphic={activeGraphic} />
+        </div>
+      )}
+
+      {/* Action feedback toast */}
+      {toast && (
+        <div className="fixed bottom-20 md:bottom-6 left-1/2 -translate-x-1/2 z-50 rounded-xl bg-[#19212E] border border-white/15 px-4 py-2 text-xs font-semibold text-white shadow-2xl whitespace-nowrap">
+          {toast}
+        </div>
+      )}
+
+      <OfflineIndicator />
+
+      {/* Mobile Fixed Bottom Navigation (Score | Camera | Stream | Highlights | Teams) */}
+      <nav className="md:hidden fixed bottom-0 left-0 right-0 z-30 bg-[#0A0D12]/95 backdrop-blur-md border-t border-white/10 pb-safe">
+        <div className="grid grid-cols-5 h-16">
+          {navItems.map(({ key, label, icon: Icon }) => {
+            const active = tab === key;
+            return (
+              <button
+                key={key}
+                type="button"
+                onClick={() => setTab(key)}
+                className={`flex flex-col items-center justify-center gap-1 min-h-[44px] cursor-pointer transition-colors ${
+                  active ? 'text-[#22C55E]' : 'text-[#8E9AAF] hover:text-white'
+                }`}
+              >
+                <Icon className="w-5 h-5" strokeWidth={active ? 2.4 : 1.8} />
+                <span className="text-[10px] font-semibold tracking-tight">{label}</span>
+              </button>
+            );
+          })}
+        </div>
+      </nav>
+    </div>
+  );
+}

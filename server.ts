@@ -1,0 +1,1014 @@
+import express from 'express';
+import http from 'http';
+import fs from 'fs';
+import path from 'path';
+import crypto from 'crypto';
+import { fileURLToPath } from 'url';
+import dotenv from 'dotenv';
+import { WebSocketServer, WebSocket } from 'ws';
+import type {
+  BallEvent,
+  BroadcastGraphicEvent,
+  ExtraType,
+  HighlightCategory,
+  HighlightClip,
+  Match,
+  MatchFormat,
+  Player,
+  PlayerRole,
+  StreamOverlaySettings,
+  StreamSession,
+  Team,
+  WicketType,
+} from './src/shared/types.ts';
+import {
+  computeCareerStats,
+  computeInningsSummary,
+  computeResultText,
+  detectGraphicForBall,
+  getPlayerName,
+} from './src/shared/scoringEngine.ts';
+import { createSeedDatabase, DEFAULT_THUMBNAILS, type DatabaseState } from './src/shared/seedData.ts';
+
+dotenv.config();
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+const PORT = Number(process.env.PORT) || 3000;
+const DATA_DIR = path.resolve(__dirname, 'data');
+const DB_FILE = path.resolve(DATA_DIR, 'criclive-store.json');
+
+// Security boundary check for persisted database file
+if (!DB_FILE.startsWith(DATA_DIR + path.sep)) {
+  throw new Error('Invalid database path');
+}
+
+// ---------------------------------------------------------------------------
+// Persistent JSON Database (Atomic writes; swap with SQLite/Postgres/Firebase
+// if scaling to multi-tenant cloud deployments.)
+// ---------------------------------------------------------------------------
+let db: DatabaseState;
+
+function loadDatabase(): DatabaseState {
+  try {
+    if (!fs.existsSync(DATA_DIR)) {
+      fs.mkdirSync(DATA_DIR, { recursive: true });
+    }
+    if (fs.existsSync(DB_FILE)) {
+      const raw = fs.readFileSync(DB_FILE, 'utf8');
+      const parsed = JSON.parse(raw) as DatabaseState;
+      if (parsed && Array.isArray(parsed.teams) && Array.isArray(parsed.matches)) {
+        return {
+          teams: parsed.teams,
+          matches: parsed.matches,
+          highlights: Array.isArray(parsed.highlights) ? parsed.highlights : [],
+          streamSessions: parsed.streamSessions ?? {},
+        };
+      }
+    }
+  } catch (err) {
+    console.warn('Database read warning, initializing fresh store:', (err as Error).message);
+  }
+  const seeded = createSeedDatabase();
+  saveDatabase(seeded);
+  return seeded;
+}
+
+function saveDatabase(state: DatabaseState = db): void {
+  try {
+    if (!fs.existsSync(DATA_DIR)) {
+      fs.mkdirSync(DATA_DIR, { recursive: true });
+    }
+    const tmp = path.resolve(DATA_DIR, `criclive-${crypto.randomBytes(4).toString('hex')}.tmp`);
+    fs.writeFileSync(tmp, JSON.stringify(state, null, 2), 'utf8');
+    fs.renameSync(tmp, DB_FILE);
+  } catch (err) {
+    console.error('Failed to persist database:', (err as Error).message);
+  }
+}
+
+db = loadDatabase();
+
+// In-memory only map of active RTMP ingest config (NEVER write stream keys to disk
+// or broadcast them to viewers). In production, pass the target RTMP URL + key to an
+// isolated FFmpeg child process or media relay (MediaMTX / LiveKit Egress / AWS IVS).
+const activeRtmpRelays = new Map<string, { platform: string; hasKey: boolean; connectedAt: string }>();
+
+function teamsMap(): Record<string, Team> {
+  return Object.fromEntries(db.teams.map((t) => [t.id, t]));
+}
+
+function sanitizeText(input: unknown, maxLen = 80): string {
+  if (typeof input !== 'string') return '';
+  return input.trim().slice(0, maxLen);
+}
+
+function sanitizeColor(input: unknown, fallback = '#16A34A'): string {
+  if (typeof input !== 'string') return fallback;
+  return /^#[0-9A-Fa-f]{6}$/.test(input.trim()) ? input.trim() : fallback;
+}
+
+function safeId(prefix: string): string {
+  return `${prefix}-${Date.now().toString(36)}-${crypto.randomBytes(3).toString('hex')}`;
+}
+
+function ensureStreamSession(matchId: string): StreamSession {
+  if (!db.streamSessions[matchId]) {
+    db.streamSessions[matchId] = {
+      matchId,
+      isLive: false,
+      platform: 'link',
+      destinationLabel: 'Live Score Link',
+      rtmpConfigured: Boolean(process.env.RTMP_INGEST_URL && process.env.RTMP_STREAM_KEY),
+      viewerCount: getRoomViewerCount(matchId),
+      overlay: {
+        showScorebug: true,
+        showTicker: true,
+        showPartnershipBar: true,
+        showRunRateBadge: true,
+        lowerThirdTheme: 'obsidian',
+      },
+    };
+  }
+  return db.streamSessions[matchId];
+}
+
+// ---------------------------------------------------------------------------
+// Express App & WebSocket Server (Port 3000)
+// ---------------------------------------------------------------------------
+const app = express();
+app.disable('x-powered-by');
+app.use(express.json({ limit: '2mb' }));
+
+// Basic security headers safe for AI Studio iframe previews
+app.use((_req, res, next) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+  next();
+});
+
+const server = http.createServer(app);
+const wss = new WebSocketServer({ server, path: '/ws' });
+
+interface WsClientMeta {
+  matchId: string;
+  role: 'studio' | 'viewer';
+}
+
+const clientMeta = new WeakMap<WebSocket, WsClientMeta>();
+const rooms = new Map<string, Set<WebSocket>>();
+
+function getRoomViewerCount(matchId: string): number {
+  const room = rooms.get(matchId);
+  if (!room) return 0;
+  let count = 0;
+  for (const ws of room) {
+    if (ws.readyState === WebSocket.OPEN) count += 1;
+  }
+  return count;
+}
+
+function broadcastToRoom(matchId: string, event: string, payload: unknown): void {
+  const room = rooms.get(matchId);
+  if (!room) return;
+  const message = JSON.stringify({ event, payload, matchId, timestamp: Date.now() });
+  for (const ws of room) {
+    if (ws.readyState === WebSocket.OPEN) {
+      ws.send(message);
+    }
+  }
+}
+
+function broadcastViewerCount(matchId: string): void {
+  const count = getRoomViewerCount(matchId);
+  const session = ensureStreamSession(matchId);
+  session.viewerCount = count;
+  broadcastToRoom(matchId, 'viewer:count', { matchId, viewerCount: count });
+}
+
+function removeFromRooms(ws: WebSocket): void {
+  const meta = clientMeta.get(ws);
+  if (!meta) return;
+  const room = rooms.get(meta.matchId);
+  if (room) {
+    room.delete(ws);
+    if (room.size === 0) rooms.delete(meta.matchId);
+  }
+  broadcastViewerCount(meta.matchId);
+}
+
+wss.on('connection', (ws) => {
+  ws.on('message', (raw) => {
+    try {
+      const msg = JSON.parse(String(raw)) as {
+        type?: string;
+        matchId?: string;
+        role?: 'studio' | 'viewer';
+        graphic?: BroadcastGraphicEvent;
+      };
+      if (msg.type === 'join' && typeof msg.matchId === 'string') {
+        removeFromRooms(ws);
+        const matchId = sanitizeText(msg.matchId, 80);
+        const role = msg.role === 'studio' ? 'studio' : 'viewer';
+        clientMeta.set(ws, { matchId, role });
+        if (!rooms.has(matchId)) rooms.set(matchId, new Set());
+        rooms.get(matchId)!.add(ws);
+
+        const match = db.matches.find((m) => m.id === matchId);
+        if (match) {
+          ws.send(
+            JSON.stringify({
+              event: 'match:init',
+              matchId,
+              payload: {
+                match,
+                teams: db.teams,
+                highlights: db.highlights.filter((h) => h.matchId === matchId),
+                streamSession: {
+                  ...ensureStreamSession(matchId),
+                  viewerCount: getRoomViewerCount(matchId),
+                },
+              },
+            })
+          );
+        }
+        broadcastViewerCount(matchId);
+      } else if (msg.type === 'graphic' && msg.graphic) {
+        const meta = clientMeta.get(ws);
+        if (meta && meta.role === 'studio') {
+          broadcastToRoom(meta.matchId, 'match:graphic', msg.graphic);
+        }
+      }
+    } catch {
+      // Ignore malformed socket frames safely
+    }
+  });
+
+  ws.on('close', () => removeFromRooms(ws));
+  ws.on('error', () => removeFromRooms(ws));
+});
+
+// ---------------------------------------------------------------------------
+// REST API Routes
+// ---------------------------------------------------------------------------
+
+app.get('/api/health', (_req, res) => {
+  res.json({ status: 'ok', matches: db.matches.length, teams: db.teams.length });
+});
+
+app.get('/api/bootstrap', (_req, res) => {
+  const sessions: Record<string, StreamSession> = {};
+  for (const m of db.matches) {
+    sessions[m.id] = {
+      ...ensureStreamSession(m.id),
+      viewerCount: getRoomViewerCount(m.id),
+    };
+  }
+  res.json({
+    teams: db.teams,
+    matches: db.matches,
+    highlights: db.highlights,
+    streamSessions: sessions,
+  });
+});
+
+// ---- Teams ----
+app.post('/api/teams', (req, res) => {
+  const name = sanitizeText(req.body?.name, 50);
+  if (!name) {
+    res.status(400).json({ error: 'Team name is required.' });
+    return;
+  }
+  const rawShort = sanitizeText(req.body?.shortName, 4).toUpperCase();
+  const shortName = rawShort || name.slice(0, 3).toUpperCase();
+  const accentColor = sanitizeColor(req.body?.accentColor, '#16A34A');
+  const city = sanitizeText(req.body?.city, 40);
+  const allowedRoles: PlayerRole[] = ['Batter', 'Bowler', 'All-Rounder', 'Wicketkeeper'];
+
+  const rawPlayers = Array.isArray(req.body?.players) ? req.body.players : [];
+  const players: Player[] = rawPlayers.slice(0, 20).map((p: Record<string, unknown>, idx: number) => ({
+    id: safeId('p'),
+    name: sanitizeText(p?.name, 40) || `Player ${idx + 1}`,
+    role: allowedRoles.includes(p?.role as PlayerRole) ? (p.role as PlayerRole) : 'All-Rounder',
+    jerseyNumber: Number.isFinite(Number(p?.jerseyNumber)) ? Number(p.jerseyNumber) : idx + 1,
+    battingStyle: sanitizeText(p?.battingStyle, 12) || undefined,
+    bowlingStyle: sanitizeText(p?.bowlingStyle, 16) || undefined,
+    photoUrl:
+      typeof p?.photoUrl === 'string' &&
+      (p.photoUrl.startsWith('data:image/') || p.photoUrl.startsWith('/')) &&
+      p.photoUrl.length < 300_000
+        ? p.photoUrl
+        : undefined,
+  }));
+
+  const team: Team = {
+    id: safeId('team'),
+    name,
+    shortName,
+    accentColor,
+    city: city || undefined,
+    players,
+    createdAt: new Date().toISOString(),
+  };
+
+  db.teams.unshift(team);
+  saveDatabase();
+  res.status(201).json(team);
+});
+
+app.put('/api/teams/:id', (req, res) => {
+  const team = db.teams.find((t) => t.id === req.params.id);
+  if (!team) {
+    res.status(404).json({ error: 'Team not found.' });
+    return;
+  }
+  if (req.body?.name) team.name = sanitizeText(req.body.name, 50) || team.name;
+  if (req.body?.shortName) team.shortName = sanitizeText(req.body.shortName, 4).toUpperCase() || team.shortName;
+  if (req.body?.accentColor) team.accentColor = sanitizeColor(req.body.accentColor, team.accentColor);
+  if (req.body?.city !== undefined) team.city = sanitizeText(req.body.city, 40) || undefined;
+
+  if (Array.isArray(req.body?.players)) {
+    const allowedRoles: PlayerRole[] = ['Batter', 'Bowler', 'All-Rounder', 'Wicketkeeper'];
+    team.players = req.body.players.slice(0, 20).map((p: Record<string, unknown>, idx: number) => ({
+      id: typeof p?.id === 'string' && p.id.trim() ? sanitizeText(p.id, 60) : safeId('p'),
+      name: sanitizeText(p?.name, 40) || `Player ${idx + 1}`,
+      role: allowedRoles.includes(p?.role as PlayerRole) ? (p.role as PlayerRole) : 'All-Rounder',
+      jerseyNumber: Number.isFinite(Number(p?.jerseyNumber)) ? Number(p.jerseyNumber) : idx + 1,
+      battingStyle: sanitizeText(p?.battingStyle, 12) || undefined,
+      bowlingStyle: sanitizeText(p?.bowlingStyle, 16) || undefined,
+      photoUrl:
+        typeof p?.photoUrl === 'string' &&
+        (p.photoUrl.startsWith('data:image/') || p.photoUrl.startsWith('/')) &&
+        p.photoUrl.length < 300_000
+          ? p.photoUrl
+          : undefined,
+    }));
+  }
+
+  saveDatabase();
+  res.json(team);
+});
+
+app.delete('/api/teams/:id', (req, res) => {
+  const idx = db.teams.findIndex((t) => t.id === req.params.id);
+  if (idx === -1) {
+    res.status(404).json({ error: 'Team not found.' });
+    return;
+  }
+  db.teams.splice(idx, 1);
+  saveDatabase();
+  res.json({ ok: true });
+});
+
+// ---- Matches ----
+app.get('/api/matches/:id', (req, res) => {
+  const match = db.matches.find((m) => m.id === req.params.id);
+  if (!match) {
+    res.status(404).json({ error: 'Match not found.' });
+    return;
+  }
+  res.json({
+    match,
+    teams: db.teams,
+    highlights: db.highlights.filter((h) => h.matchId === match.id),
+    streamSession: {
+      ...ensureStreamSession(match.id),
+      viewerCount: getRoomViewerCount(match.id),
+    },
+  });
+});
+
+app.post('/api/matches', (req, res) => {
+  const teamA = db.teams.find((t) => t.id === req.body?.teamAId);
+  const teamB = db.teams.find((t) => t.id === req.body?.teamBId);
+  if (!teamA || !teamB || teamA.id === teamB.id) {
+    res.status(400).json({ error: 'Please select two different teams.' });
+    return;
+  }
+
+  const allowedFormats: MatchFormat[] = ['T20', 'ODI', 'TEST', 'CUSTOM'];
+  const format: MatchFormat = allowedFormats.includes(req.body?.format) ? req.body.format : 'T20';
+  const defaultOvers = format === 'T20' ? 20 : format === 'ODI' ? 50 : format === 'TEST' ? 90 : 10;
+  const oversPerInnings = Math.max(1, Math.min(200, Math.floor(Number(req.body?.oversPerInnings) || defaultOvers)));
+  const inningsPerTeam = format === 'TEST' ? 2 : Math.max(1, Math.min(2, Math.floor(Number(req.body?.inningsPerTeam) || 1)));
+
+  const tossWinnerId = req.body?.tossWinnerId === teamB.id ? teamB.id : teamA.id;
+  const tossDecision: 'bat' | 'bowl' = req.body?.tossDecision === 'bowl' ? 'bowl' : 'bat';
+  const battingFirstId =
+    tossDecision === 'bat'
+      ? tossWinnerId
+      : tossWinnerId === teamA.id
+        ? teamB.id
+        : teamA.id;
+  const bowlingFirstId = battingFirstId === teamA.id ? teamB.id : teamA.id;
+  const battingTeam = battingFirstId === teamA.id ? teamA : teamB;
+  const bowlingTeam = bowlingFirstId === teamA.id ? teamA : teamB;
+
+  const now = new Date().toISOString();
+  const match: Match = {
+    id: safeId('match'),
+    title: sanitizeText(req.body?.title, 70) || `${teamA.shortName} vs ${teamB.shortName}`,
+    venue: sanitizeText(req.body?.venue, 60) || 'Local Turf Ground',
+    format,
+    oversPerInnings,
+    inningsPerTeam,
+    teamAId: teamA.id,
+    teamBId: teamB.id,
+    tossWinnerId,
+    tossDecision,
+    status: 'live',
+    currentInningsIndex: 0,
+    innings: [
+      {
+        battingTeamId: battingFirstId,
+        bowlingTeamId: bowlingFirstId,
+        strikerId: sanitizeText(req.body?.strikerId, 60) || battingTeam.players[0]?.id || '',
+        nonStrikerId: sanitizeText(req.body?.nonStrikerId, 60) || battingTeam.players[1]?.id || '',
+        currentBowlerId: sanitizeText(req.body?.bowlerId, 60) || bowlingTeam.players[bowlingTeam.players.length - 1]?.id || bowlingTeam.players[0]?.id || '',
+        maxOvers: oversPerInnings,
+      },
+    ],
+    balls: [],
+    createdAt: now,
+    updatedAt: now,
+  };
+
+  db.matches.unshift(match);
+  ensureStreamSession(match.id);
+  saveDatabase();
+  res.status(201).json(match);
+});
+
+app.delete('/api/matches/:id', (req, res) => {
+  const idx = db.matches.findIndex((m) => m.id === req.params.id);
+  if (idx === -1) {
+    res.status(404).json({ error: 'Match not found.' });
+    return;
+  }
+  const [removed] = db.matches.splice(idx, 1);
+  db.highlights = db.highlights.filter((h) => h.matchId !== removed.id);
+  delete db.streamSessions[removed.id];
+  saveDatabase();
+  res.json({ ok: true });
+});
+
+// ---- Record a Ball ----
+app.post('/api/matches/:id/ball', (req, res) => {
+  const match = db.matches.find((m) => m.id === req.params.id);
+  if (!match) {
+    res.status(404).json({ error: 'Match not found.' });
+    return;
+  }
+
+  const inn = match.innings[match.currentInningsIndex];
+  if (!inn) {
+    res.status(400).json({ error: 'Active innings not found.' });
+    return;
+  }
+
+  const tMap = teamsMap();
+  const prevSummary = computeInningsSummary(match, match.currentInningsIndex, tMap);
+
+  const allowedExtras: ExtraType[] = ['WD', 'NB', 'B', 'LB'];
+  const extraType: ExtraType | undefined = allowedExtras.includes(req.body?.extraType)
+    ? req.body.extraType
+    : undefined;
+  const runsOffBat = Math.max(0, Math.min(7, Math.floor(Number(req.body?.runsOffBat) || 0)));
+  const extras = extraType ? Math.max(1, Math.min(6, Math.floor(Number(req.body?.extras) || 1))) : 0;
+  const isLegalDelivery = extraType !== 'WD' && extraType !== 'NB';
+
+  const allowedWickets: WicketType[] = [
+    'Bowled',
+    'Caught',
+    'LBW',
+    'Run Out',
+    'Stumped',
+    'Hit Wicket',
+  ];
+  const isWicket = Boolean(req.body?.isWicket);
+  const wicketType: WicketType | undefined = isWicket
+    ? allowedWickets.includes(req.body?.wicketType)
+      ? req.body.wicketType
+      : 'Bowled'
+    : undefined;
+
+  const ball: BallEvent = {
+    id: safeId('ball'),
+    inningsIndex: match.currentInningsIndex,
+    sequence: match.balls.length + 1,
+    batterId: inn.strikerId,
+    nonStrikerId: inn.nonStrikerId,
+    bowlerId: inn.currentBowlerId,
+    runsOffBat,
+    extras,
+    extraType,
+    isLegalDelivery,
+    isWicket,
+    wicketType,
+    dismissedPlayerId: isWicket
+      ? sanitizeText(req.body?.dismissedPlayerId, 60) || inn.strikerId
+      : undefined,
+    fielderName: isWicket ? sanitizeText(req.body?.fielderName, 40) || undefined : undefined,
+    commentary: sanitizeText(req.body?.commentary, 140) || undefined,
+    timestamp: new Date().toISOString(),
+  };
+
+  match.balls.push(ball);
+
+  // Rotate strike on odd completed runs (off bat, byes, leg byes, or wide runs > 1)
+  const completedRunsForRotation =
+    extraType === 'B' || extraType === 'LB'
+      ? extras
+      : extraType === 'WD'
+        ? Math.max(0, extras - 1)
+        : runsOffBat;
+  if (completedRunsForRotation % 2 === 1) {
+    const tmp = inn.strikerId;
+    inn.strikerId = inn.nonStrikerId;
+    inn.nonStrikerId = tmp;
+  }
+
+  // Handle next batter immediately if provided
+  if (isWicket && typeof req.body?.nextBatterId === 'string' && req.body.nextBatterId.trim()) {
+    const nextBatterId = sanitizeText(req.body.nextBatterId, 60);
+    if (ball.dismissedPlayerId === inn.strikerId) {
+      inn.strikerId = nextBatterId;
+    } else if (ball.dismissedPlayerId === inn.nonStrikerId) {
+      inn.nonStrikerId = nextBatterId;
+    } else {
+      inn.strikerId = nextBatterId;
+    }
+  }
+
+  const nextSummary = computeInningsSummary(match, match.currentInningsIndex, tMap);
+
+  // Rotate strike at end of legal over
+  if (
+    isLegalDelivery &&
+    nextSummary.legalBalls > 0 &&
+    nextSummary.legalBalls % 6 === 0 &&
+    !nextSummary.isInningsComplete
+  ) {
+    const tmp = inn.strikerId;
+    inn.strikerId = inn.nonStrikerId;
+    inn.nonStrikerId = tmp;
+  }
+
+  // Update match status if innings completed
+  if (nextSummary.isInningsComplete) {
+    inn.declaredOrClosed = true;
+    const totalInningsPlanned = match.inningsPerTeam * 2;
+    if (match.currentInningsIndex + 1 >= totalInningsPlanned) {
+      match.status = 'completed';
+      match.resultText = computeResultText(match, tMap);
+    } else {
+      match.status = 'innings_break';
+    }
+  } else {
+    match.status = 'live';
+  }
+
+  match.updatedAt = new Date().toISOString();
+
+  // Auto-detect TV broadcast graphic
+  const graphic = detectGraphicForBall(prevSummary, nextSummary, ball, tMap);
+
+  // Auto-create highlight entry for wickets, sixes, and milestones
+  let autoHighlight: HighlightClip | null = null;
+  if (isWicket || runsOffBat === 6 || graphic?.type === 'FIFTY' || graphic?.type === 'CENTURY') {
+    const batterName = getPlayerName(tMap[inn.battingTeamId], ball.batterId);
+    const category: HighlightCategory = isWicket
+      ? 'wicket'
+      : runsOffBat === 6
+        ? 'six'
+        : 'milestone';
+    autoHighlight = {
+      id: safeId('hl'),
+      matchId: match.id,
+      title: isWicket
+        ? `${wicketType ?? 'Wicket'} — ${getPlayerName(tMap[inn.battingTeamId], ball.dismissedPlayerId || ball.batterId)}`
+        : runsOffBat === 6
+          ? `${batterName} hits a SIX`
+          : `${batterName} reaches ${graphic?.headline ?? 'Milestone'}`,
+      category,
+      ballId: ball.id,
+      overLabel: `${nextSummary.oversDisplay} ov`,
+      scoreLabel: `${nextSummary.totalRuns}/${nextSummary.wickets}`,
+      durationSec: 12,
+      trimStartSec: 1,
+      trimEndSec: 11,
+      thumbnailUrl: isWicket ? DEFAULT_THUMBNAILS.wicket : DEFAULT_THUMBNAILS.six,
+      createdAt: ball.timestamp,
+      notes: ball.commentary || graphic?.subline,
+    };
+    db.highlights.unshift(autoHighlight);
+  }
+
+  saveDatabase();
+
+  broadcastToRoom(match.id, 'match:state', { match });
+  if (graphic) broadcastToRoom(match.id, 'match:graphic', graphic);
+  if (autoHighlight) broadcastToRoom(match.id, 'highlight:created', autoHighlight);
+
+  res.status(201).json({ match, graphic, autoHighlight });
+});
+
+// ---- Undo Last Ball ----
+app.post('/api/matches/:id/undo', (req, res) => {
+  const match = db.matches.find((m) => m.id === req.params.id);
+  if (!match) {
+    res.status(404).json({ error: 'Match not found.' });
+    return;
+  }
+  const lastBall = match.balls.pop();
+  if (!lastBall) {
+    res.status(400).json({ error: 'No balls to undo.' });
+    return;
+  }
+
+  const inn = match.innings[lastBall.inningsIndex];
+  if (inn) {
+    match.currentInningsIndex = lastBall.inningsIndex;
+    inn.strikerId = lastBall.batterId;
+    inn.nonStrikerId = lastBall.nonStrikerId;
+    inn.currentBowlerId = lastBall.bowlerId;
+    inn.declaredOrClosed = false;
+  }
+  match.status = 'live';
+  match.resultText = undefined;
+  match.updatedAt = new Date().toISOString();
+
+  // Remove auto-highlight attached to undone ball if any
+  db.highlights = db.highlights.filter((h) => h.ballId !== lastBall.id);
+
+  saveDatabase();
+  broadcastToRoom(match.id, 'match:state', { match });
+  res.json({ match, undoneBall: lastBall });
+});
+
+// ---- Edit Previous Ball ----
+app.put('/api/matches/:id/ball/:ballId', (req, res) => {
+  const match = db.matches.find((m) => m.id === req.params.id);
+  if (!match) {
+    res.status(404).json({ error: 'Match not found.' });
+    return;
+  }
+  const ball = match.balls.find((b) => b.id === req.params.ballId);
+  if (!ball) {
+    res.status(404).json({ error: 'Ball not found.' });
+    return;
+  }
+
+  const allowedExtras: ExtraType[] = ['WD', 'NB', 'B', 'LB'];
+  if (req.body?.runsOffBat !== undefined) {
+    ball.runsOffBat = Math.max(0, Math.min(7, Math.floor(Number(req.body.runsOffBat) || 0)));
+  }
+  if (req.body?.extraType === null || req.body?.extraType === '') {
+    ball.extraType = undefined;
+    ball.extras = 0;
+    ball.isLegalDelivery = true;
+  } else if (allowedExtras.includes(req.body?.extraType)) {
+    ball.extraType = req.body.extraType;
+    ball.extras = Math.max(1, Math.min(6, Math.floor(Number(req.body?.extras) || 1)));
+    ball.isLegalDelivery = ball.extraType !== 'WD' && ball.extraType !== 'NB';
+  }
+  if (req.body?.isWicket !== undefined) {
+    ball.isWicket = Boolean(req.body.isWicket);
+    if (ball.isWicket) {
+      ball.wicketType = req.body?.wicketType || ball.wicketType || 'Bowled';
+      ball.dismissedPlayerId = req.body?.dismissedPlayerId || ball.batterId;
+      ball.fielderName = sanitizeText(req.body?.fielderName, 40) || undefined;
+    } else {
+      ball.wicketType = undefined;
+      ball.dismissedPlayerId = undefined;
+      ball.fielderName = undefined;
+    }
+  }
+  if (req.body?.commentary !== undefined) {
+    ball.commentary = sanitizeText(req.body.commentary, 140) || undefined;
+  }
+
+  match.updatedAt = new Date().toISOString();
+  saveDatabase();
+  broadcastToRoom(match.id, 'match:state', { match });
+  res.json({ match, ball });
+});
+
+// ---- Match Actions (Swap Strike, Change Bowler, Next Batter, Start Next Innings, Graphic Trigger) ----
+app.post('/api/matches/:id/action', (req, res) => {
+  const match = db.matches.find((m) => m.id === req.params.id);
+  if (!match) {
+    res.status(404).json({ error: 'Match not found.' });
+    return;
+  }
+
+  const inn = match.innings[match.currentInningsIndex];
+  const tMap = teamsMap();
+  const action = sanitizeText(req.body?.action, 40);
+  let graphic: BroadcastGraphicEvent | null = null;
+
+  switch (action) {
+    case 'swap_strike': {
+      if (inn) {
+        const tmp = inn.strikerId;
+        inn.strikerId = inn.nonStrikerId;
+        inn.nonStrikerId = tmp;
+      }
+      break;
+    }
+    case 'change_bowler': {
+      if (inn && req.body?.bowlerId) {
+        inn.currentBowlerId = sanitizeText(req.body.bowlerId, 60);
+        const bowlStats = computeInningsSummary(match, match.currentInningsIndex, tMap).bowlers.find(
+          (b) => b.playerId === inn.currentBowlerId
+        );
+        graphic = {
+          id: safeId('gfx'),
+          type: 'BOWLER_INTRO',
+          headline: getPlayerName(tMap[inn.bowlingTeamId], inn.currentBowlerId),
+          subline: 'INTO THE ATTACK',
+          meta: bowlStats
+            ? `${bowlStats.oversDisplay} ov · ${bowlStats.wickets}/${bowlStats.runs}`
+            : 'Opening spell',
+          accent: 'slate',
+          timestamp: Date.now(),
+        };
+      }
+      break;
+    }
+    case 'select_batter': {
+      if (inn && req.body?.batterId) {
+        const slot = req.body?.slot === 'nonStriker' ? 'nonStriker' : 'striker';
+        const batterId = sanitizeText(req.body.batterId, 60);
+        if (slot === 'striker') inn.strikerId = batterId;
+        else inn.nonStrikerId = batterId;
+        const battingTeam = tMap[inn.battingTeamId];
+        const player = battingTeam?.players.find((p) => p.id === batterId);
+        graphic = {
+          id: safeId('gfx'),
+          type: 'BATTER_INTRO',
+          headline: player?.name ?? 'New Batter',
+          subline: `${player?.role ?? 'Batter'}${player?.jerseyNumber ? ` · #${player.jerseyNumber}` : ''}`,
+          meta: `NEW BATTER · ${battingTeam?.shortName ?? ''}`,
+          accent: 'pitch',
+          timestamp: Date.now(),
+        };
+      }
+      break;
+    }
+    case 'start_next_innings': {
+      const prevInn = match.innings[match.currentInningsIndex];
+      const prevSummary = computeInningsSummary(match, match.currentInningsIndex, tMap);
+      prevInn.declaredOrClosed = true;
+
+      const nextBattingId = prevInn.bowlingTeamId;
+      const nextBowlingId = prevInn.battingTeamId;
+      const nextBatTeam = tMap[nextBattingId];
+      const nextBowlTeam = tMap[nextBowlingId];
+
+      match.innings.push({
+        battingTeamId: nextBattingId,
+        bowlingTeamId: nextBowlingId,
+        strikerId: sanitizeText(req.body?.strikerId, 60) || nextBatTeam?.players[0]?.id || '',
+        nonStrikerId: sanitizeText(req.body?.nonStrikerId, 60) || nextBatTeam?.players[1]?.id || '',
+        currentBowlerId:
+          sanitizeText(req.body?.bowlerId, 60) ||
+          nextBowlTeam?.players[nextBowlTeam.players.length - 1]?.id ||
+          nextBowlTeam?.players[0]?.id ||
+          '',
+        target: prevSummary.totalRuns + 1,
+        maxOvers: match.oversPerInnings,
+      });
+      match.currentInningsIndex = match.innings.length - 1;
+      match.status = 'live';
+      graphic = {
+        id: safeId('gfx'),
+        type: 'INNINGS_BREAK',
+        headline: `TARGET ${prevSummary.totalRuns + 1}`,
+        subline: `${nextBatTeam?.name ?? 'Chasing Team'} to bat`,
+        meta: `${match.oversPerInnings} overs chase`,
+        accent: 'amber',
+        timestamp: Date.now(),
+      };
+      break;
+    }
+    case 'end_match': {
+      match.status = 'completed';
+      match.resultText = computeResultText(match, tMap);
+      break;
+    }
+    case 'trigger_graphic': {
+      if (req.body?.graphic && typeof req.body.graphic === 'object') {
+        const g = req.body.graphic;
+        graphic = {
+          id: safeId('gfx'),
+          type: g.type || 'PARTNERSHIP',
+          headline: sanitizeText(g.headline, 48) || 'BROADCAST UPDATE',
+          subline: sanitizeText(g.subline, 80) || undefined,
+          meta: sanitizeText(g.meta, 60) || undefined,
+          accent: ['pitch', 'amber', 'crimson', 'slate'].includes(g.accent) ? g.accent : 'amber',
+          timestamp: Date.now(),
+        };
+      }
+      break;
+    }
+    default:
+      res.status(400).json({ error: 'Unknown action.' });
+      return;
+  }
+
+  match.updatedAt = new Date().toISOString();
+  saveDatabase();
+
+  broadcastToRoom(match.id, 'match:state', { match });
+  if (graphic) broadcastToRoom(match.id, 'match:graphic', graphic);
+
+  res.json({ match, graphic });
+});
+
+// ---- Highlights ----
+app.get('/api/matches/:id/highlights', (req, res) => {
+  res.json(db.highlights.filter((h) => h.matchId === req.params.id));
+});
+
+app.post('/api/matches/:id/highlights', (req, res) => {
+  const match = db.matches.find((m) => m.id === req.params.id);
+  if (!match) {
+    res.status(404).json({ error: 'Match not found.' });
+    return;
+  }
+  const tMap = teamsMap();
+  const summary = computeInningsSummary(match, match.currentInningsIndex, tMap);
+  const allowedCats: HighlightCategory[] = ['wicket', 'six', 'four', 'milestone', 'custom'];
+  const category: HighlightCategory = allowedCats.includes(req.body?.category)
+    ? req.body.category
+    : 'custom';
+  const durationSec = Math.max(3, Math.min(180, Number(req.body?.durationSec) || 12));
+
+  const thumb =
+    typeof req.body?.thumbnailUrl === 'string' &&
+    (req.body.thumbnailUrl.startsWith('data:image/') || req.body.thumbnailUrl.startsWith('/')) &&
+    req.body.thumbnailUrl.length < 400_000
+      ? req.body.thumbnailUrl
+      : category === 'wicket'
+        ? DEFAULT_THUMBNAILS.wicket
+        : category === 'six'
+          ? DEFAULT_THUMBNAILS.six
+          : DEFAULT_THUMBNAILS.ground;
+
+  const clip: HighlightClip = {
+    id: safeId('hl'),
+    matchId: match.id,
+    title: sanitizeText(req.body?.title, 80) || `Highlight · ${summary.oversDisplay} ov`,
+    category,
+    ballId: typeof req.body?.ballId === 'string' ? sanitizeText(req.body.ballId, 60) : undefined,
+    overLabel: `${summary.oversDisplay} ov`,
+    scoreLabel: `${summary.totalRuns}/${summary.wickets}`,
+    durationSec,
+    trimStartSec: Math.max(0, Math.min(durationSec - 1, Number(req.body?.trimStartSec) || 0)),
+    trimEndSec: Math.max(1, Math.min(durationSec, Number(req.body?.trimEndSec) || durationSec)),
+    thumbnailUrl: thumb,
+    createdAt: new Date().toISOString(),
+    notes: sanitizeText(req.body?.notes, 180) || undefined,
+  };
+
+  db.highlights.unshift(clip);
+  saveDatabase();
+  broadcastToRoom(match.id, 'highlight:created', clip);
+  res.status(201).json(clip);
+});
+
+app.put('/api/matches/:id/highlights/:hlId', (req, res) => {
+  const clip = db.highlights.find(
+    (h) => h.id === req.params.hlId && h.matchId === req.params.id
+  );
+  if (!clip) {
+    res.status(404).json({ error: 'Highlight not found.' });
+    return;
+  }
+  if (req.body?.title) clip.title = sanitizeText(req.body.title, 80) || clip.title;
+  if (req.body?.notes !== undefined) clip.notes = sanitizeText(req.body.notes, 180) || undefined;
+  if (req.body?.trimStartSec !== undefined) {
+    clip.trimStartSec = Math.max(0, Math.min(clip.durationSec - 1, Number(req.body.trimStartSec) || 0));
+  }
+  if (req.body?.trimEndSec !== undefined) {
+    clip.trimEndSec = Math.max(clip.trimStartSec + 1, Math.min(clip.durationSec, Number(req.body.trimEndSec) || clip.durationSec));
+  }
+  saveDatabase();
+  res.json(clip);
+});
+
+app.delete('/api/matches/:id/highlights/:hlId', (req, res) => {
+  const idx = db.highlights.findIndex(
+    (h) => h.id === req.params.hlId && h.matchId === req.params.id
+  );
+  if (idx === -1) {
+    res.status(404).json({ error: 'Highlight not found.' });
+    return;
+  }
+  db.highlights.splice(idx, 1);
+  saveDatabase();
+  res.json({ ok: true });
+});
+
+// ---- Career Player Stats ----
+app.get('/api/stats/players', (_req, res) => {
+  res.json(computeCareerStats(db.teams, db.matches));
+});
+
+// ---- Live Stream Control (RTMP bridge hook) ----
+app.post('/api/stream/session', (req, res) => {
+  const matchId = sanitizeText(req.body?.matchId, 80);
+  if (!matchId || !db.matches.some((m) => m.id === matchId)) {
+    res.status(400).json({ error: 'Valid matchId is required.' });
+    return;
+  }
+  const session = ensureStreamSession(matchId);
+  const allowedPlatforms = ['link', 'youtube', 'facebook', 'rtmp'] as const;
+  if (allowedPlatforms.includes(req.body?.platform)) {
+    session.platform = req.body.platform;
+  }
+  if (typeof req.body?.destinationLabel === 'string') {
+    session.destinationLabel = sanitizeText(req.body.destinationLabel, 40) || session.destinationLabel;
+  }
+  if (req.body?.overlay && typeof req.body.overlay === 'object') {
+    const ov = req.body.overlay as Partial<StreamOverlaySettings>;
+    session.overlay = {
+      showScorebug: ov.showScorebug ?? session.overlay.showScorebug,
+      showTicker: ov.showTicker ?? session.overlay.showTicker,
+      showPartnershipBar: ov.showPartnershipBar ?? session.overlay.showPartnershipBar,
+      showRunRateBadge: ov.showRunRateBadge ?? session.overlay.showRunRateBadge,
+      lowerThirdTheme:
+        ov.lowerThirdTheme && ['obsidian', 'pitch', 'classic'].includes(ov.lowerThirdTheme)
+          ? ov.lowerThirdTheme
+          : session.overlay.lowerThirdTheme,
+    };
+  }
+
+  // PLUG-IN POINT FOR RTMP INGEST (YouTube Live / Facebook Live / Custom RTMP):
+  // Pass client MediaRecorder WebM chunks over a dedicated binary WebSocket route into
+  // an FFmpeg process:
+  //   ffmpeg -i pipe:0 -c:v libx264 -preset veryfast -b:v 3000k -f flv "${rtmpUrl}/${streamKey}"
+  // Keep RTMP_STREAM_KEY solely in server memory / process.env (never persist to JSON or
+  // return it to browsers).
+  const envConfigured = Boolean(process.env.RTMP_INGEST_URL && process.env.RTMP_STREAM_KEY);
+  const clientProvidedKey = Boolean(
+    typeof req.body?.hasStreamKey === 'boolean' ? req.body.hasStreamKey : false
+  );
+  session.rtmpConfigured = envConfigured || clientProvidedKey;
+
+  if (typeof req.body?.isLive === 'boolean') {
+    session.isLive = req.body.isLive;
+    if (req.body.isLive) {
+      session.startedAt = new Date().toISOString();
+      activeRtmpRelays.set(matchId, {
+        platform: session.platform,
+        hasKey: session.rtmpConfigured,
+        connectedAt: session.startedAt,
+      });
+    } else {
+      session.startedAt = undefined;
+      activeRtmpRelays.delete(matchId);
+    }
+  }
+
+  session.viewerCount = getRoomViewerCount(matchId);
+  saveDatabase();
+  broadcastToRoom(matchId, 'stream:status', session);
+  res.json(session);
+});
+
+// ---------------------------------------------------------------------------
+// Frontend Hosting (Vite dev middleware in dev, dist/ static in prod)
+// ---------------------------------------------------------------------------
+async function start() {
+  const isProd = process.env.NODE_ENV === 'production';
+  if (!isProd) {
+    const { createServer: createViteServer } = await import('vite');
+    const vite = await createViteServer({
+      server: { middlewareMode: true, hmr: false },
+      appType: 'spa',
+    });
+    app.use(vite.middlewares);
+  } else {
+    const distDir = path.resolve(__dirname, 'dist');
+    app.use(express.static(distDir));
+    app.get('*', (req, res) => {
+      if (req.path.startsWith('/api/')) {
+        res.status(404).json({ error: 'Not found' });
+        return;
+      }
+      res.sendFile(path.resolve(distDir, 'index.html'));
+    });
+  }
+
+  server.listen(PORT, '0.0.0.0', () => {
+    console.log(`CricLive Studio listening on http://localhost:${PORT}`);
+  });
+}
+
+start().catch((err) => {
+  console.error('Failed to start CricLive Studio server:', err);
+  process.exit(1);
+});

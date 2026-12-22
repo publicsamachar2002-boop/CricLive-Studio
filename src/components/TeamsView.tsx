@@ -1,0 +1,695 @@
+import React, { useMemo, useState } from 'react';
+import {
+  Plus,
+  Trash2,
+  Trophy,
+  UserPlus,
+  Users,
+  X,
+} from 'lucide-react';
+import type {
+  Match,
+  MatchFormat,
+  Player,
+  PlayerRole,
+  Team,
+} from '../shared/types.ts';
+import { computeCareerStats, computeInningsSummary } from '../shared/scoringEngine.ts';
+
+interface TeamsViewProps {
+  teams: Team[];
+  matches: Match[];
+  activeMatchId: string | null;
+  onSelectMatch: (matchId: string) => void;
+  onCreateTeam: (payload: {
+    name: string;
+    shortName: string;
+    accentColor: string;
+    city?: string;
+    players: Array<Omit<Player, 'id'>>;
+  }) => Promise<void>;
+  onUpdateTeam: (teamId: string, patch: Partial<Team>) => Promise<void>;
+  onCreateMatch: (payload: {
+    title: string;
+    venue: string;
+    format: MatchFormat;
+    oversPerInnings: number;
+    inningsPerTeam: number;
+    teamAId: string;
+    teamBId: string;
+    tossWinnerId: string;
+    tossDecision: 'bat' | 'bowl';
+  }) => Promise<void>;
+  onDeleteMatch: (matchId: string) => Promise<void>;
+}
+
+const ACCENT_OPTIONS = ['#16A34A', '#F59E0B', '#3B82F6', '#DC2626', '#A855F7', '#14B8A6'];
+
+export const TeamsView: React.FC<TeamsViewProps> = ({
+  teams,
+  matches,
+  activeMatchId,
+  onSelectMatch,
+  onCreateTeam,
+  onUpdateTeam,
+  onCreateMatch,
+  onDeleteMatch,
+}) => {
+  const [section, setSection] = useState<'matches' | 'teams' | 'stats'>('matches');
+  const [statsMode, setStatsMode] = useState<'batting' | 'bowling'>('batting');
+  const [showMatchModal, setShowMatchModal] = useState(false);
+  const [showTeamModal, setShowTeamModal] = useState(false);
+  const [selectedTeamId, setSelectedTeamId] = useState<string | null>(teams[0]?.id ?? null);
+
+  // Create match form state
+  const [matchTitle, setMatchTitle] = useState('');
+  const [venue, setVenue] = useState('Local Turf Ground');
+  const [format, setFormat] = useState<MatchFormat>('T20');
+  const [overs, setOvers] = useState(20);
+  const [teamAId, setTeamAId] = useState(teams[0]?.id ?? '');
+  const [teamBId, setTeamBId] = useState(teams[1]?.id ?? '');
+  const [tossWinnerId, setTossWinnerId] = useState(teams[0]?.id ?? '');
+  const [tossDecision, setTossDecision] = useState<'bat' | 'bowl'>('bat');
+
+  // Create team form state
+  const [teamName, setTeamName] = useState('');
+  const [teamShort, setTeamShort] = useState('');
+  const [teamCity, setTeamCity] = useState('');
+  const [teamColor, setTeamColor] = useState('#16A34A');
+
+  // Add player to selected team
+  const [playerName, setPlayerName] = useState('');
+  const [playerRole, setPlayerRole] = useState<PlayerRole>('All-Rounder');
+  const [playerJersey, setPlayerJersey] = useState('');
+  const [playerPhoto, setPlayerPhoto] = useState<string | undefined>(undefined);
+
+  const handlePlayerPhoto = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === 'string' && reader.result.length < 250_000) {
+        setPlayerPhoto(reader.result);
+      }
+    };
+    reader.readAsDataURL(file);
+  };
+
+  const teamsById = useMemo(
+    () => Object.fromEntries(teams.map((t) => [t.id, t])),
+    [teams]
+  );
+
+  const careerStats = useMemo(
+    () => computeCareerStats(teams, matches),
+    [teams, matches]
+  );
+
+  const sortedStats = useMemo(() => {
+    const copy = [...careerStats];
+    if (statsMode === 'batting') {
+      return copy.sort((a, b) => b.runs - a.runs || b.strikeRate - a.strikeRate);
+    }
+    return copy.sort((a, b) => b.wickets - a.wickets || a.economy - b.economy);
+  }, [careerStats, statsMode]);
+
+  const activeTeam = teams.find((t) => t.id === selectedTeamId) ?? teams[0];
+
+  const handleFormatChange = (f: MatchFormat) => {
+    setFormat(f);
+    if (f === 'T20') setOvers(20);
+    else if (f === 'ODI') setOvers(50);
+    else if (f === 'TEST') setOvers(90);
+    else setOvers(10);
+  };
+
+  const submitNewMatch = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const a = teamAId || teams[0]?.id;
+    const b = teamBId || teams[1]?.id;
+    if (!a || !b || a === b) return;
+    await onCreateMatch({
+      title: matchTitle.trim() || `${teamsById[a]?.shortName ?? 'A'} vs ${teamsById[b]?.shortName ?? 'B'}`,
+      venue: venue.trim() || 'Local Turf Ground',
+      format,
+      oversPerInnings: overs,
+      inningsPerTeam: format === 'TEST' ? 2 : 1,
+      teamAId: a,
+      teamBId: b,
+      tossWinnerId: tossWinnerId === b ? b : a,
+      tossDecision,
+    });
+    setMatchTitle('');
+    setShowMatchModal(false);
+  };
+
+  const submitNewTeam = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!teamName.trim()) return;
+    await onCreateTeam({
+      name: teamName.trim(),
+      shortName: (teamShort.trim() || teamName.trim().slice(0, 3)).toUpperCase(),
+      accentColor: teamColor,
+      city: teamCity.trim() || undefined,
+      players: [
+        { name: 'Captain', role: 'All-Rounder', jerseyNumber: 1 },
+        { name: 'Opener 1', role: 'Batter', jerseyNumber: 7 },
+        { name: 'Opener 2', role: 'Wicketkeeper', jerseyNumber: 12 },
+        { name: 'Strike Bowler', role: 'Bowler', jerseyNumber: 9 },
+      ],
+    });
+    setTeamName('');
+    setTeamShort('');
+    setTeamCity('');
+    setShowTeamModal(false);
+  };
+
+  const addPlayer = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!activeTeam || !playerName.trim()) return;
+    const nextPlayers: Player[] = [
+      ...activeTeam.players,
+      {
+        id: `p-${Date.now()}`,
+        name: playerName.trim(),
+        role: playerRole,
+        jerseyNumber: playerJersey ? Number(playerJersey) : activeTeam.players.length + 1,
+        photoUrl: playerPhoto,
+      },
+    ];
+    await onUpdateTeam(activeTeam.id, { players: nextPlayers });
+    setPlayerName('');
+    setPlayerJersey('');
+    setPlayerPhoto(undefined);
+  };
+
+  const removePlayer = async (playerId: string) => {
+    if (!activeTeam || activeTeam.players.length <= 2) return;
+    await onUpdateTeam(activeTeam.id, {
+      players: activeTeam.players.filter((p) => p.id !== playerId),
+    });
+  };
+
+  return (
+    <div className="space-y-4">
+      {/* Sub-tabs */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="inline-flex p-1 rounded-xl bg-[#121720] border border-white/10">
+          {([
+            ['matches', 'Matches'],
+            ['teams', 'Teams'],
+            ['stats', 'Career Stats'],
+          ] as const).map(([key, label]) => (
+            <button
+              key={key}
+              type="button"
+              onClick={() => setSection(key)}
+              className={`px-4 py-2 rounded-lg text-xs font-semibold transition-colors cursor-pointer min-h-[38px] ${
+                section === key ? 'bg-[#222C3C] text-white' : 'text-[#8E9AAF] hover:text-white'
+              }`}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setShowTeamModal(true)}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-[#19212E] border border-white/10 text-xs font-semibold text-white hover:bg-[#222C3C] cursor-pointer min-h-[42px]"
+          >
+            <Users className="w-3.5 h-3.5" />
+            <span>New Team</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setTeamAId(teams[0]?.id ?? '');
+              setTeamBId(teams[1]?.id ?? '');
+              setTossWinnerId(teams[0]?.id ?? '');
+              setShowMatchModal(true);
+            }}
+            disabled={teams.length < 2}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-[#16A34A] text-xs font-bold text-white hover:bg-[#15803D] cursor-pointer min-h-[42px] disabled:opacity-45"
+          >
+            <Plus className="w-4 h-4" />
+            <span>New Match</span>
+          </button>
+        </div>
+      </div>
+
+      {/* MATCHES LIST */}
+      {section === 'matches' && (
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+          {matches.map((m) => {
+            const isSelected = m.id === activeMatchId;
+            const inn = computeInningsSummary(m, m.currentInningsIndex, teamsById);
+            const tBat = teamsById[inn.battingTeamId];
+            const tA = teamsById[m.teamAId];
+            const tB = teamsById[m.teamBId];
+            return (
+              <div
+                key={m.id}
+                className={`rounded-2xl bg-[#121720] border p-4 space-y-3 transition-colors ${
+                  isSelected ? 'border-[#22C55E]/60' : 'border-white/10'
+                }`}
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <div>
+                    <div className="text-[11px] font-semibold text-[#8E9AAF]">
+                      {m.format === 'CUSTOM' ? `${m.oversPerInnings} ov` : m.format} · {m.venue}
+                    </div>
+                    <h3 className="text-base font-bold text-white mt-0.5">{m.title}</h3>
+                  </div>
+                  <span
+                    className={`text-[11px] font-bold uppercase ${
+                      m.status === 'live' ? 'text-[#4ADE80]' : m.status === 'completed' ? 'text-[#8E9AAF]' : 'text-[#FBBF24]'
+                    }`}
+                  >
+                    {m.status === 'innings_break' ? 'Break' : m.status}
+                  </span>
+                </div>
+
+                <div className="flex items-center justify-between py-2 border-y border-white/8 text-sm font-mono-num">
+                  <span className="font-semibold text-white">
+                    {tA?.shortName ?? 'A'} vs {tB?.shortName ?? 'B'}
+                  </span>
+                  <span className="font-bold text-[#FDE68A]">
+                    {tBat?.shortName} {inn.totalRuns}/{inn.wickets} ({inn.oversDisplay})
+                  </span>
+                </div>
+
+                <div className="flex items-center justify-between gap-2">
+                  <button
+                    type="button"
+                    onClick={() => onSelectMatch(m.id)}
+                    className={`px-4 py-2 rounded-xl text-xs font-bold cursor-pointer min-h-[38px] ${
+                      isSelected
+                        ? 'bg-[#16A34A] text-white'
+                        : 'bg-[#19212E] text-white hover:bg-[#222C3C]'
+                    }`}
+                  >
+                    {isSelected ? 'Active Match' : 'Open Studio'}
+                  </button>
+                  {matches.length > 1 && (
+                    <button
+                      type="button"
+                      onClick={() => onDeleteMatch(m.id)}
+                      aria-label="Delete match"
+                      className="p-2 rounded-lg text-[#64748B] hover:text-[#F87171] cursor-pointer"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  )}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      {/* TEAMS & ROSTER */}
+      {section === 'teams' && (
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
+          <div className="lg:col-span-4 space-y-2">
+            {teams.map((t) => (
+              <button
+                key={t.id}
+                type="button"
+                onClick={() => setSelectedTeamId(t.id)}
+                className={`w-full rounded-2xl border p-3.5 flex items-center justify-between text-left transition-colors cursor-pointer ${
+                  activeTeam?.id === t.id
+                    ? 'bg-[#19212E] border-white/25'
+                    : 'bg-[#121720] border-white/10 hover:bg-[#19212E]'
+                }`}
+              >
+                <div className="flex items-center gap-3 min-w-0">
+                  <span
+                    className="w-10 h-10 rounded-xl flex items-center justify-center font-display font-bold text-white text-lg shrink-0"
+                    style={{ backgroundColor: t.accentColor }}
+                  >
+                    {t.shortName}
+                  </span>
+                  <div className="min-w-0">
+                    <div className="text-sm font-bold text-white truncate">{t.name}</div>
+                    <div className="text-xs text-[#8E9AAF]">{t.players.length} players</div>
+                  </div>
+                </div>
+              </button>
+            ))}
+          </div>
+
+          {activeTeam && (
+            <div className="lg:col-span-8 rounded-2xl bg-[#121720] border border-white/10 p-4 space-y-4">
+              <div className="flex items-center justify-between">
+                <div>
+                  <h3 className="font-display text-2xl font-bold text-white">{activeTeam.name}</h3>
+                  <p className="text-xs text-[#8E9AAF]">{activeTeam.city ?? 'Club squad'} · {activeTeam.players.length} registered players</p>
+                </div>
+              </div>
+
+              <form onSubmit={addPlayer} className="flex flex-wrap gap-2">
+                <input
+                  type="text"
+                  value={playerName}
+                  onChange={(e) => setPlayerName(e.target.value)}
+                  placeholder="Player name"
+                  className="flex-1 min-w-[140px] rounded-xl bg-[#0A0D12] border border-white/10 px-3 py-2.5 text-sm text-white"
+                />
+                <select
+                  value={playerRole}
+                  onChange={(e) => setPlayerRole(e.target.value as PlayerRole)}
+                  className="rounded-xl bg-[#0A0D12] border border-white/10 px-3 py-2.5 text-sm text-white"
+                >
+                  <option value="Batter">Batter</option>
+                  <option value="Bowler">Bowler</option>
+                  <option value="All-Rounder">All-Rounder</option>
+                  <option value="Wicketkeeper">Wicketkeeper</option>
+                </select>
+                <input
+                  type="number"
+                  min={0}
+                  max={999}
+                  value={playerJersey}
+                  onChange={(e) => setPlayerJersey(e.target.value)}
+                  placeholder="#"
+                  className="w-16 rounded-xl bg-[#0A0D12] border border-white/10 px-2.5 py-2.5 text-sm font-mono-num text-white"
+                />
+                <label className="px-3 py-2.5 rounded-xl bg-[#19212E] border border-white/10 text-xs font-semibold text-[#CBD5E1] hover:text-white cursor-pointer flex items-center">
+                  <span>{playerPhoto ? 'Photo ✓' : 'Photo'}</span>
+                  <input type="file" accept="image/*" onChange={handlePlayerPhoto} className="hidden" />
+                </label>
+                <button
+                  type="submit"
+                  className="px-4 py-2.5 rounded-xl bg-[#16A34A] text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <UserPlus className="w-4 h-4" />
+                  <span>Add</span>
+                </button>
+              </form>
+
+              <div className="divide-y divide-white/8">
+                {activeTeam.players.map((p) => (
+                  <div key={p.id} className="py-2.5 flex items-center justify-between gap-3">
+                    <div className="flex items-center gap-3">
+                      {p.photoUrl ? (
+                        <img
+                          src={p.photoUrl}
+                          alt={p.name}
+                          referrerPolicy="no-referrer"
+                          className="w-9 h-9 rounded-full object-cover border border-white/15 shrink-0"
+                        />
+                      ) : (
+                        <span className="w-9 h-9 rounded-full bg-[#19212E] border border-white/10 flex items-center justify-center text-xs font-bold font-mono-num text-[#CBD5E1] shrink-0">
+                          {p.jerseyNumber ?? '—'}
+                        </span>
+                      )}
+                      <div>
+                        <div className="text-sm font-semibold text-white">{p.name}</div>
+                        <div className="text-xs text-[#8E9AAF]">{p.role}</div>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => removePlayer(p.id)}
+                      aria-label="Remove player"
+                      className="p-2 rounded-lg text-[#64748B] hover:text-[#F87171] cursor-pointer"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* CAREER PLAYER STATS */}
+      {section === 'stats' && (
+        <div className="rounded-2xl bg-[#121720] border border-white/10 overflow-hidden">
+          <div className="px-4 py-3 border-b border-white/10 flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Trophy className="w-4 h-4 text-[#FBBF24]" />
+              <h3 className="text-sm font-semibold text-white">Career Leaderboard</h3>
+            </div>
+            <div className="inline-flex p-0.5 rounded-lg bg-[#0A0D12] border border-white/10">
+              {(['batting', 'bowling'] as const).map((m) => (
+                <button
+                  key={m}
+                  type="button"
+                  onClick={() => setStatsMode(m)}
+                  className={`px-3 py-1 rounded-md text-xs font-semibold capitalize cursor-pointer ${
+                    statsMode === m ? 'bg-[#222C3C] text-white' : 'text-[#8E9AAF]'
+                  }`}
+                >
+                  {m}
+                </button>
+              ))}
+            </div>
+          </div>
+          <div className="overflow-x-auto">
+            {statsMode === 'batting' ? (
+              <table className="w-full text-xs sm:text-sm">
+                <thead className="text-[11px] text-[#8E9AAF] bg-white/[0.02]">
+                  <tr>
+                    <th className="text-left px-4 py-2.5 font-semibold">Player</th>
+                    <th className="text-right px-2.5 py-2.5 font-semibold">M</th>
+                    <th className="text-right px-2.5 py-2.5 font-semibold">Runs</th>
+                    <th className="text-right px-2.5 py-2.5 font-semibold">HS</th>
+                    <th className="text-right px-2.5 py-2.5 font-semibold">Avg</th>
+                    <th className="text-right px-4 py-2.5 font-semibold">SR</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-white/8">
+                  {sortedStats.slice(0, 14).map((p) => (
+                    <tr key={p.playerId} className="hover:bg-white/[0.02]">
+                      <td className="px-4 py-2.5">
+                        <div className="font-semibold text-white">{p.name}</div>
+                        <div className="text-[11px] text-[#8E9AAF]">{p.teamShort} · {p.role}</div>
+                      </td>
+                      <td className="text-right px-2.5 py-2.5 font-mono-num text-[#CBD5E1]">{p.matches}</td>
+                      <td className="text-right px-2.5 py-2.5 font-mono-num font-bold text-white">{p.runs}</td>
+                      <td className="text-right px-2.5 py-2.5 font-mono-num text-[#CBD5E1]">{p.highestScore}</td>
+                      <td className="text-right px-2.5 py-2.5 font-mono-num text-[#CBD5E1]">{p.battingAverage}</td>
+                      <td className="text-right px-4 py-2.5 font-mono-num text-[#94A3B8]">{p.strikeRate}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            ) : (
+              <table className="w-full text-xs sm:text-sm">
+                <thead className="text-[11px] text-[#8E9AAF] bg-white/[0.02]">
+                  <tr>
+                    <th className="text-left px-4 py-2.5 font-semibold">Player</th>
+                    <th className="text-right px-2.5 py-2.5 font-semibold">M</th>
+                    <th className="text-right px-2.5 py-2.5 font-semibold">Wkts</th>
+                    <th className="text-right px-2.5 py-2.5 font-semibold">Runs</th>
+                    <th className="text-right px-2.5 py-2.5 font-semibold">Best</th>
+                    <th className="text-right px-4 py-2.5 font-semibold">Econ</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-white/8">
+                  {sortedStats.slice(0, 14).map((p) => (
+                    <tr key={p.playerId} className="hover:bg-white/[0.02]">
+                      <td className="px-4 py-2.5">
+                        <div className="font-semibold text-white">{p.name}</div>
+                        <div className="text-[11px] text-[#8E9AAF]">{p.teamShort} · {p.role}</div>
+                      </td>
+                      <td className="text-right px-2.5 py-2.5 font-mono-num text-[#CBD5E1]">{p.matches}</td>
+                      <td className="text-right px-2.5 py-2.5 font-mono-num font-bold text-[#FDE68A]">{p.wickets}</td>
+                      <td className="text-right px-2.5 py-2.5 font-mono-num text-[#CBD5E1]">{p.runsConceded}</td>
+                      <td className="text-right px-2.5 py-2.5 font-mono-num text-[#CBD5E1]">{p.bestBowling}</td>
+                      <td className="text-right px-4 py-2.5 font-mono-num text-[#94A3B8]">{p.economy}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* CREATE MATCH MODAL */}
+      {showMatchModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-4">
+          <form
+            onSubmit={submitNewMatch}
+            className="w-full max-w-md rounded-2xl bg-[#121720] border border-white/15 p-5 space-y-3.5"
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="font-display text-2xl font-bold text-white">Create New Match</h3>
+              <button
+                type="button"
+                onClick={() => setShowMatchModal(false)}
+                className="p-2 text-[#8E9AAF] hover:text-white cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <input
+              type="text"
+              value={matchTitle}
+              onChange={(e) => setMatchTitle(e.target.value)}
+              placeholder="Match title (e.g., Sunday League Semi-Final)"
+              className="w-full rounded-xl bg-[#0A0D12] border border-white/10 px-3 py-2.5 text-sm text-white"
+            />
+            <input
+              type="text"
+              value={venue}
+              onChange={(e) => setVenue(e.target.value)}
+              placeholder="Ground / venue"
+              className="w-full rounded-xl bg-[#0A0D12] border border-white/10 px-3 py-2.5 text-sm text-white"
+            />
+            <div className="grid grid-cols-4 gap-1.5">
+              {(['T20', 'ODI', 'TEST', 'CUSTOM'] as const).map((f) => (
+                <button
+                  key={f}
+                  type="button"
+                  onClick={() => handleFormatChange(f)}
+                  className={`py-2 rounded-lg text-xs font-bold border cursor-pointer ${
+                    format === f ? 'bg-[#16A34A] text-white border-[#22C55E]' : 'bg-[#19212E] text-[#CBD5E1] border-white/10'
+                  }`}
+                >
+                  {f}
+                </button>
+              ))}
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <label className="text-xs text-[#8E9AAF] space-y-1">
+                <span>Overs / Innings</span>
+                <input
+                  type="number"
+                  min={1}
+                  max={200}
+                  value={overs}
+                  onChange={(e) => setOvers(Number(e.target.value))}
+                  className="w-full rounded-xl bg-[#0A0D12] border border-white/10 px-3 py-2 text-sm font-mono-num text-white"
+                />
+              </label>
+              <label className="text-xs text-[#8E9AAF] space-y-1">
+                <span>Toss Decision</span>
+                <select
+                  value={tossDecision}
+                  onChange={(e) => setTossDecision(e.target.value as 'bat' | 'bowl')}
+                  className="w-full rounded-xl bg-[#0A0D12] border border-white/10 px-3 py-2 text-sm text-white"
+                >
+                  <option value="bat">Bat first</option>
+                  <option value="bowl">Bowl first</option>
+                </select>
+              </label>
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <label className="text-xs text-[#8E9AAF] space-y-1">
+                <span>Team A</span>
+                <select
+                  value={teamAId}
+                  onChange={(e) => setTeamAId(e.target.value)}
+                  className="w-full rounded-xl bg-[#0A0D12] border border-white/10 px-3 py-2 text-sm text-white"
+                >
+                  {teams.map((t) => (
+                    <option key={t.id} value={t.id}>{t.name}</option>
+                  ))}
+                </select>
+              </label>
+              <label className="text-xs text-[#8E9AAF] space-y-1">
+                <span>Team B</span>
+                <select
+                  value={teamBId}
+                  onChange={(e) => setTeamBId(e.target.value)}
+                  className="w-full rounded-xl bg-[#0A0D12] border border-white/10 px-3 py-2 text-sm text-white"
+                >
+                  {teams.map((t) => (
+                    <option key={t.id} value={t.id}>{t.name}</option>
+                  ))}
+                </select>
+              </label>
+            </div>
+            <label className="block text-xs text-[#8E9AAF] space-y-1">
+              <span>Toss Winner</span>
+              <select
+                value={tossWinnerId}
+                onChange={(e) => setTossWinnerId(e.target.value)}
+                className="w-full rounded-xl bg-[#0A0D12] border border-white/10 px-3 py-2 text-sm text-white"
+              >
+                {teamAId && <option value={teamAId}>{teamsById[teamAId]?.name}</option>}
+                {teamBId && <option value={teamBId}>{teamsById[teamBId]?.name}</option>}
+              </select>
+            </label>
+            <button
+              type="submit"
+              className="w-full py-3.5 rounded-xl bg-[#16A34A] hover:bg-[#15803D] text-white font-bold text-sm cursor-pointer"
+            >
+              Launch Match
+            </button>
+          </form>
+        </div>
+      )}
+
+      {/* CREATE TEAM MODAL */}
+      {showTeamModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-4">
+          <form
+            onSubmit={submitNewTeam}
+            className="w-full max-w-sm rounded-2xl bg-[#121720] border border-white/15 p-5 space-y-3.5"
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="font-display text-2xl font-bold text-white">Create Team</h3>
+              <button
+                type="button"
+                onClick={() => setShowTeamModal(false)}
+                className="p-2 text-[#8E9AAF] hover:text-white cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <input
+              type="text"
+              required
+              value={teamName}
+              onChange={(e) => setTeamName(e.target.value)}
+              placeholder="Team name"
+              className="w-full rounded-xl bg-[#0A0D12] border border-white/10 px-3 py-2.5 text-sm text-white"
+            />
+            <div className="grid grid-cols-2 gap-3">
+              <input
+                type="text"
+                maxLength={4}
+                value={teamShort}
+                onChange={(e) => setTeamShort(e.target.value.toUpperCase())}
+                placeholder="Code (e.g. RVS)"
+                className="rounded-xl bg-[#0A0D12] border border-white/10 px-3 py-2.5 text-sm font-mono uppercase text-white"
+              />
+              <input
+                type="text"
+                value={teamCity}
+                onChange={(e) => setTeamCity(e.target.value)}
+                placeholder="Club / ground"
+                className="rounded-xl bg-[#0A0D12] border border-white/10 px-3 py-2.5 text-sm text-white"
+              />
+            </div>
+            <div className="flex items-center gap-2">
+              {ACCENT_OPTIONS.map((hex) => (
+                <button
+                  key={hex}
+                  type="button"
+                  onClick={() => setTeamColor(hex)}
+                  aria-label={hex}
+                  className={`w-8 h-8 rounded-lg cursor-pointer border-2 ${teamColor === hex ? 'border-white' : 'border-transparent'}`}
+                  style={{ backgroundColor: hex }}
+                />
+              ))}
+            </div>
+            <button
+              type="submit"
+              className="w-full py-3 rounded-xl bg-[#16A34A] text-white font-bold text-sm cursor-pointer"
+            >
+              Create Team
+            </button>
+          </form>
+        </div>
+      )}
+    </div>
+  );
+};

@@ -1,0 +1,6 @@
+{
+  "name": "CricLive Studio",
+  "description": "All-in-one mobile-first cricket scoring, live camera streaming, broadcast graphics overlay, and instant highlight studio.",
+  "requestFramePermissions": ["camera", "microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

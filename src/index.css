@@ -1,0 +1,120 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme {
+  --font-display: "Barlow Condensed", sans-serif;
+  --font-sans: "DM Sans", sans-serif;
+  --font-mono: "JetBrains Mono", monospace;
+
+  --color-obsidian: #0a0d12;
+  --color-surface: #121720;
+  --color-surface-elevated: #19212e;
+  --color-surface-hover: #222c3c;
+  --color-line: #232d3d;
+  --color-pitch: #16a34a;
+  --color-pitch-bright: #22c55e;
+  --color-amber-signal: #f59e0b;
+  --color-crimson: #dc2626;
+}
+
+@layer base {
+  html,
+  body {
+    background-color: #0a0d12;
+    color: #f4f6f9;
+    font-family: var(--font-sans);
+    overflow-x: hidden;
+  }
+
+  button {
+    touch-action: manipulation;
+  }
+}
+
+.font-display {
+  font-family: var(--font-display);
+}
+
+.font-mono-num {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.pb-safe {
+  padding-bottom: max(env(safe-area-inset-bottom, 0px), 0.35rem);
+}
+
+/* Broadcast TV graphic entrance animation (compositor-only) */
+@keyframes broadcast-slam {
+  0% {
+    opacity: 0;
+    transform: translateY(14px) scale(0.92);
+  }
+  14% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+  84% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: translateY(-8px) scale(0.98);
+  }
+}
+
+.animate-broadcast-slam {
+  animation: broadcast-slam 3.2s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+@keyframes slide-in-lower-third {
+  0% {
+    opacity: 0;
+    transform: translateX(-18px);
+  }
+  100% {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+.animate-lower-third {
+  animation: slide-in-lower-third 260ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+@keyframes live-pulse {
+  0%, 100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.35;
+  }
+}
+
+.animate-live-pulse {
+  animation: live-pulse 1.4s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-broadcast-slam,
+  .animate-lower-third,
+  .animate-live-pulse {
+    animation: none;
+  }
+}
+
+/* Subtle custom scrollbars for dark broadcast panels */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.14);
+  border-radius: 9999px;
+}
