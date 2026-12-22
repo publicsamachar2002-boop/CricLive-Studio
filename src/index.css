@@ -40,8 +40,34 @@
   font-variant-numeric: tabular-nums;
 }
 
+.pt-safe {
+  padding-top: max(env(safe-area-inset-top, 0px), 1.1rem);
+}
+
+@media (min-width: 768px) {
+  .pt-safe {
+    padding-top: 0.6rem;
+  }
+}
+
 .pb-safe {
-  padding-bottom: max(env(safe-area-inset-bottom, 0px), 0.35rem);
+  padding-bottom: max(env(safe-area-inset-bottom, 0px), 0.45rem);
+}
+
+/* Mobile keyboard-friendly form controls (prevents auto-zoom and hides under header) */
+input,
+select,
+textarea {
+  scroll-margin-top: 96px;
+  scroll-margin-bottom: 110px;
+}
+
+@media (max-width: 640px) {
+  input:not([type='range']):not([type='checkbox']):not([type='radio']),
+  select,
+  textarea {
+    font-size: 16px;
+  }
 }
 
 /* Broadcast TV graphic entrance animation (compositor-only) */

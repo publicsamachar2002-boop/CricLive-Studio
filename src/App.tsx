@@ -703,23 +703,23 @@ export default function App() {
 
   return (
     <div className="min-h-screen bg-[#0A0D12] text-[#F4F6F9] flex flex-col">
-      {/* Compact Sticky Top Bar (1-row, clean 3-zone, Breaking 24 Sports branding) */}
-      <header className="sticky top-0 z-30 h-15 bg-[#070B18]/95 backdrop-blur-md border-b border-white/10 px-3 sm:px-6 flex items-center justify-between gap-3">
+      {/* Compact Sticky Top Bar (mobile safe-area padded so logo never clips at top) */}
+      <header className="sticky top-0 z-30 min-h-[66px] bg-[#070B18]/95 backdrop-blur-md border-b border-white/10 pt-safe pb-2.5 px-3 sm:px-6 flex items-center justify-between gap-2">
         <button
           type="button"
           onClick={() => setTab('score')}
-          className="flex items-center gap-2.5 shrink-0 cursor-pointer text-left"
+          className="flex items-center gap-2 shrink-0 cursor-pointer text-left mt-0.5"
         >
           <img
             src="/assets/aistudio/Breaking24Sports_logo_9175c00e.png"
             alt="Breaking 24 Sports"
-            className="w-10 h-10 rounded-xl object-cover border border-amber-400/35 shadow-md shrink-0"
+            className="w-8 h-8 sm:w-10 sm:h-10 rounded-lg object-contain bg-[#070B18] p-0.5 border border-amber-400/35 shrink-0"
           />
           <div className="leading-none">
-            <div className="font-display text-lg sm:text-xl font-bold tracking-tight text-white whitespace-nowrap">
+            <div className="font-display text-[17px] sm:text-xl font-bold tracking-tight text-white whitespace-nowrap">
               BREAKING <span className="text-[#EF4444]">24</span>
             </div>
-            <div className="text-[10px] font-bold tracking-[0.22em] text-[#F5B742] whitespace-nowrap mt-0.5">
+            <div className="text-[9px] sm:text-[10px] font-bold tracking-[0.2em] text-[#F5B742] whitespace-nowrap mt-0.5">
               SPORTS
             </div>
           </div>

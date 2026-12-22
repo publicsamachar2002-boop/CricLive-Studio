@@ -43,6 +43,8 @@ export const HighlightsView: React.FC<HighlightsViewProps> = ({
   const [trimStart, setTrimStart] = useState(0);
   const [trimEnd, setTrimEnd] = useState(12);
   const [clipTitle, setClipTitle] = useState('');
+  const [clipNotes, setClipNotes] = useState('');
+  const [clipCategory, setClipCategory] = useState<HighlightCategory>('custom');
   const [localVideoUrl, setLocalVideoUrl] = useState<string | null>(null);
   const [localVideoDuration, setLocalVideoDuration] = useState(0);
   const [newTitle, setNewTitle] = useState('');
@@ -64,6 +66,8 @@ export const HighlightsView: React.FC<HighlightsViewProps> = ({
     setTrimStart(clip.trimStartSec);
     setTrimEnd(clip.trimEndSec);
     setClipTitle(clip.title);
+    setClipNotes(clip.notes ?? '');
+    setClipCategory(clip.category);
   };
 
   const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -100,6 +104,8 @@ export const HighlightsView: React.FC<HighlightsViewProps> = ({
     if (!editingClip) return;
     await onUpdateHighlight(editingClip.id, {
       title: clipTitle.trim() || editingClip.title,
+      notes: clipNotes.trim() || undefined,
+      category: clipCategory,
       trimStartSec: trimStart,
       trimEndSec: Math.max(trimStart + 1, trimEnd),
     });
@@ -378,11 +384,41 @@ export const HighlightsView: React.FC<HighlightsViewProps> = ({
               <span>Clip Title</span>
               <input
                 type="text"
+                inputMode="text"
                 value={clipTitle}
                 onChange={(e) => setClipTitle(e.target.value)}
                 className="w-full rounded-xl bg-[#0A0D12] border border-white/10 px-3 py-2.5 text-sm text-white"
               />
             </label>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <label className="block text-xs text-[#8E9AAF] space-y-1">
+                <span>Category</span>
+                <select
+                  value={clipCategory}
+                  onChange={(e) => setClipCategory(e.target.value as HighlightCategory)}
+                  className="w-full rounded-xl bg-[#0A0D12] border border-white/10 px-3 py-2.5 text-sm text-white"
+                >
+                  <option value="custom">Custom</option>
+                  <option value="wicket">Wicket</option>
+                  <option value="six">Six</option>
+                  <option value="four">Four</option>
+                  <option value="milestone">Milestone</option>
+                </select>
+              </label>
+
+              <label className="block text-xs text-[#8E9AAF] space-y-1">
+                <span>Notes / Description</span>
+                <input
+                  type="text"
+                  inputMode="text"
+                  value={clipNotes}
+                  onChange={(e) => setClipNotes(e.target.value)}
+                  placeholder="Type commentary note..."
+                  className="w-full rounded-xl bg-[#0A0D12] border border-white/10 px-3 py-2.5 text-sm text-white placeholder-[#64748B]"
+                />
+              </label>
+            </div>
 
             <div className="grid grid-cols-2 gap-4 text-xs text-[#CBD5E1] font-mono-num">
               <label className="space-y-1">

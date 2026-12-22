@@ -889,6 +889,18 @@ app.post('/api/matches/:id/action', (req, res) => {
       match.resultText = computeResultText(match, tMap);
       break;
     }
+    case 'update_match_info': {
+      const nextTitle = sanitizeText(req.body?.title, 80);
+      const nextVenue = sanitizeText(req.body?.venue, 80);
+      if (nextTitle) match.title = nextTitle;
+      if (nextVenue) match.venue = nextVenue;
+      if (req.body?.oversPerInnings !== undefined) {
+        const nextOvers = Math.max(1, Math.min(90, Math.floor(Number(req.body.oversPerInnings) || match.oversPerInnings)));
+        match.oversPerInnings = nextOvers;
+        if (inn) inn.maxOvers = nextOvers;
+      }
+      break;
+    }
     case 'trigger_graphic': {
       if (req.body?.graphic && typeof req.body.graphic === 'object') {
         const g = req.body.graphic;

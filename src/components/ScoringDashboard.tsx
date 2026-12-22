@@ -3,6 +3,7 @@ import {
   ArrowLeftRight,
   Bookmark,
   Edit3,
+  Pencil,
   RotateCcw,
   Undo2,
   UserPlus,
@@ -86,6 +87,13 @@ export const ScoringDashboard: React.FC<ScoringDashboardProps> = ({
   const [editRuns, setEditRuns] = useState(0);
   const [editExtraType, setEditExtraType] = useState<ExtraType | ''>('');
   const [editIsWicket, setEditIsWicket] = useState(false);
+  const [editCommentary, setEditCommentary] = useState('');
+
+  // Edit match info modal state (rename title, venue, overs anytime by typing)
+  const [showMatchEdit, setShowMatchEdit] = useState(false);
+  const [editMatchTitle, setEditMatchTitle] = useState('');
+  const [editMatchVenue, setEditMatchVenue] = useState('');
+  const [editMatchOvers, setEditMatchOvers] = useState(match.oversPerInnings);
 
   const battingTeam = teamsById[summary.battingTeamId];
   const bowlingTeam = teamsById[summary.bowlingTeamId];
@@ -165,6 +173,7 @@ export const ScoringDashboard: React.FC<ScoringDashboardProps> = ({
     setEditRuns(ball.runsOffBat);
     setEditExtraType(ball.extraType ?? '');
     setEditIsWicket(ball.isWicket);
+    setEditCommentary(ball.commentary ?? '');
   };
 
   const saveEditBall = async () => {
@@ -175,8 +184,26 @@ export const ScoringDashboard: React.FC<ScoringDashboardProps> = ({
       extras: editExtraType ? Math.max(1, editingBall.extras || 1) : 0,
       isLegalDelivery: editExtraType !== 'WD' && editExtraType !== 'NB',
       isWicket: editIsWicket,
+      commentary: editCommentary.trim() || undefined,
     });
     setEditingBall(null);
+  };
+
+  const openMatchEditModal = () => {
+    setEditMatchTitle(match.title);
+    setEditMatchVenue(match.venue);
+    setEditMatchOvers(match.oversPerInnings);
+    setShowMatchEdit(true);
+  };
+
+  const saveMatchEdit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await onAction('update_match_info', {
+      title: editMatchTitle.trim(),
+      venue: editMatchVenue.trim(),
+      oversPerInnings: editMatchOvers,
+    });
+    setShowMatchEdit(false);
   };
 
   const inningsBalls = useMemo(
@@ -194,10 +221,19 @@ export const ScoringDashboard: React.FC<ScoringDashboardProps> = ({
       <div className="rounded-2xl bg-[#121720] border border-white/10 p-4">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div>
-            <div className="text-xs font-medium text-[#8E9AAF] flex items-center gap-2">
+            <div className="flex items-center gap-2 text-xs font-medium text-[#8E9AAF] flex-wrap">
               <span>{battingTeam?.name ?? 'Batting'}</span>
               <span aria-hidden="true">·</span>
               <span>Inn {match.currentInningsIndex + 1}</span>
+              <button
+                type="button"
+                onClick={openMatchEditModal}
+                className="inline-flex items-center gap-1 rounded-md bg-[#19212E] border border-white/10 px-2 py-0.5 text-[10px] font-semibold text-[#FDE68A] hover:bg-[#222C3C] cursor-pointer"
+                title="Edit match name, venue or overs"
+              >
+                <Pencil className="w-3 h-3" />
+                <span>Edit</span>
+              </button>
               {summary.freeHitActive && (
                 <>
                   <span aria-hidden="true">·</span>
@@ -773,17 +809,20 @@ export const ScoringDashboard: React.FC<ScoringDashboardProps> = ({
 
             {(wicketType === 'Caught' || wicketType === 'Run Out' || wicketType === 'Stumped') && (
               <label className="block text-xs text-[#8E9AAF] space-y-1">
-                <span>Fielder / Keeper (optional)</span>
-                <select
+                <span>Fielder / Keeper (type or pick)</span>
+                <input
+                  type="text"
+                  list="score-fielder-options"
                   value={fielderName}
                   onChange={(e) => setFielderName(e.target.value)}
-                  className="w-full rounded-xl bg-[#19212E] border border-white/10 px-3 py-2.5 text-sm text-white"
-                >
-                  <option value="">Select fielder</option>
+                  placeholder="Type fielder name..."
+                  className="w-full rounded-xl bg-[#19212E] border border-white/10 px-3 py-2.5 text-sm text-white placeholder-[#64748B]"
+                />
+                <datalist id="score-fielder-options">
                   {(bowlingTeam?.players ?? []).map((p) => (
-                    <option key={p.id} value={p.name}>{p.name}</option>
+                    <option key={p.id} value={p.name} />
                   ))}
-                </select>
+                </datalist>
               </label>
             )}
 
@@ -955,6 +994,18 @@ export const ScoringDashboard: React.FC<ScoringDashboardProps> = ({
               </select>
             </label>
 
+            <label className="block text-xs text-[#8E9AAF] space-y-1">
+              <span>Commentary / Note (optional)</span>
+              <input
+                type="text"
+                maxLength={140}
+                value={editCommentary}
+                onChange={(e) => setEditCommentary(e.target.value)}
+                placeholder="Type Hindi / English note..."
+                className="w-full rounded-xl bg-[#19212E] border border-white/10 px-3 py-2.5 text-sm text-white placeholder-[#64748B]"
+              />
+            </label>
+
             <label className="flex items-center gap-2.5 text-sm text-white cursor-pointer">
               <input
                 type="checkbox"
@@ -982,6 +1033,80 @@ export const ScoringDashboard: React.FC<ScoringDashboardProps> = ({
               </button>
             </div>
           </div>
+        </div>
+      )}
+
+      {/* EDIT MATCH INFO MODAL (Nothing fixed — rename Title, Venue, Overs anytime) */}
+      {showMatchEdit && (
+        <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/75 backdrop-blur-sm">
+          <form
+            onSubmit={saveMatchEdit}
+            className="w-full sm:max-w-sm rounded-t-3xl sm:rounded-2xl bg-[#121720] border border-white/10 p-5 space-y-3.5"
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="font-display text-2xl font-bold text-white">Edit Match Info</h3>
+              <button
+                type="button"
+                onClick={() => setShowMatchEdit(false)}
+                className="p-2 rounded-lg text-[#8E9AAF] hover:text-white cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <label className="block text-xs text-[#8E9AAF] space-y-1">
+              <span>Match Title</span>
+              <input
+                type="text"
+                required
+                maxLength={80}
+                value={editMatchTitle}
+                onChange={(e) => setEditMatchTitle(e.target.value)}
+                className="w-full rounded-xl bg-[#19212E] border border-white/10 px-3 py-2.5 text-sm text-white"
+              />
+            </label>
+
+            <label className="block text-xs text-[#8E9AAF] space-y-1">
+              <span>Ground / Venue</span>
+              <input
+                type="text"
+                required
+                maxLength={80}
+                value={editMatchVenue}
+                onChange={(e) => setEditMatchVenue(e.target.value)}
+                className="w-full rounded-xl bg-[#19212E] border border-white/10 px-3 py-2.5 text-sm text-white"
+              />
+            </label>
+
+            <label className="block text-xs text-[#8E9AAF] space-y-1">
+              <span>Overs per Innings</span>
+              <input
+                type="number"
+                inputMode="numeric"
+                min={1}
+                max={90}
+                value={editMatchOvers}
+                onChange={(e) => setEditMatchOvers(Number(e.target.value) || 20)}
+                className="w-full rounded-xl bg-[#19212E] border border-white/10 px-3 py-2.5 text-sm font-mono-num text-white"
+              />
+            </label>
+
+            <div className="flex gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setShowMatchEdit(false)}
+                className="flex-1 py-3 rounded-xl bg-[#19212E] text-[#CBD5E1] text-sm font-semibold cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                className="flex-1 py-3 rounded-xl bg-[#16A34A] text-white text-sm font-bold cursor-pointer"
+              >
+                Save Changes
+              </button>
+            </div>
+          </form>
         </div>
       )}
     </div>

@@ -121,12 +121,12 @@ export const AccountLegalModal: React.FC<AccountLegalModalProps> = ({
     >
       <div className="w-full sm:max-w-lg rounded-t-3xl sm:rounded-2xl bg-[#0D1322] border border-white/15 shadow-2xl overflow-hidden max-h-[92vh] flex flex-col">
         {/* Branded Header */}
-        <div className="px-5 py-4 bg-[#070B18] border-b border-white/10 flex items-center justify-between gap-3">
+        <div className="px-5 pt-safe pb-3.5 sm:pt-4 bg-[#070B18] border-b border-white/10 flex items-center justify-between gap-3">
           <div className="flex items-center gap-3 min-w-0">
             <img
               src={LOGO_SRC}
               alt="Breaking 24 Sports"
-              className="w-11 h-11 rounded-xl object-cover border border-amber-400/35 shrink-0"
+              className="w-10 h-10 rounded-xl object-contain bg-[#070B18] p-0.5 border border-amber-400/35 shrink-0"
             />
             <div className="min-w-0">
               <h2 className="font-display text-2xl font-bold tracking-tight text-white leading-none truncate">

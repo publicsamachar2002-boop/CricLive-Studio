@@ -9,8 +9,11 @@ import {
   Globe,
   Mic,
   MicOff,
+  Pencil,
+  Plus,
   Radio,
   RotateCcw,
+  Send,
   Square,
   SwitchCamera,
   Undo2,
@@ -95,6 +98,60 @@ const RUN_SUB_HI: Record<number, { en: string; hi: string }> = {
   9: { en: 'Nine', hi: 'नौ' },
   10: { en: 'Ten', hi: 'दस' },
 };
+
+interface EditableKeyword {
+  id: string;
+  type: BroadcastGraphicEvent['type'];
+  en: string;
+  hi: string;
+  accent: BroadcastGraphicEvent['accent'];
+}
+
+const TV_KEYWORDS_KEY = 'breaking24_tv_keywords_v2';
+
+const DEFAULT_TV_KEYWORDS: EditableKeyword[] = [
+  { id: 'kw-four', type: 'FOUR', en: 'FOUR', hi: 'चौका!', accent: 'pitch' },
+  { id: 'kw-six', type: 'SIX', en: 'SIX', hi: 'छक्का!', accent: 'amber' },
+  { id: 'kw-wicket', type: 'WICKET', en: 'WICKET', hi: 'आउट!', accent: 'crimson' },
+  { id: 'kw-lbw', type: 'WICKET', en: 'LBW APPEAL', hi: 'एलबीडब्ल्यू अपील', accent: 'crimson' },
+  { id: 'kw-freehit', type: 'FREE_HIT', en: 'FREE HIT', hi: 'फ्री हिट', accent: 'amber' },
+  { id: 'kw-drinks', type: 'DRINKS', en: 'DRINKS', hi: 'ड्रिंक्स ब्रेक', accent: 'slate' },
+  { id: 'kw-timeout', type: 'TIMEOUT', en: 'TIMEOUT', hi: 'टाइमआउट', accent: 'amber' },
+];
+
+function loadInitialTvKeywords(): EditableKeyword[] {
+  try {
+    const saved = window.localStorage.getItem(TV_KEYWORDS_KEY);
+    if (saved) {
+      const parsed = JSON.parse(saved);
+      if (Array.isArray(parsed)) {
+        return parsed.filter(
+          (k): k is EditableKeyword =>
+            Boolean(k && typeof k.id === 'string' && typeof k.en === 'string')
+        );
+      }
+    }
+    const legacyRaw = window.localStorage.getItem('breaking24_custom_keywords_v1');
+    if (legacyRaw) {
+      const legacy = JSON.parse(legacyRaw);
+      if (Array.isArray(legacy)) {
+        const migrated: EditableKeyword[] = legacy
+          .filter((x): x is string => typeof x === 'string' && x.trim().length > 0)
+          .map((text, idx) => ({
+            id: `kw-legacy-${idx}-${Date.now()}`,
+            type: 'PARTNERSHIP',
+            en: text,
+            hi: text,
+            accent: 'amber',
+          }));
+        return [...migrated, ...DEFAULT_TV_KEYWORDS];
+      }
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return DEFAULT_TV_KEYWORDS;
+}
 
 /**
  * Draws the broadcast lower-third scorecard onto the 1280×720 compositor canvas
@@ -321,6 +378,23 @@ export const CameraBroadcastView: React.FC<CameraBroadcastViewProps> = ({
   const [editRuns, setEditRuns] = useState(0);
   const [editExtraType, setEditExtraType] = useState<ExtraType | ''>('');
   const [editIsWicket, setEditIsWicket] = useState(false);
+  const [editCommentary, setEditCommentary] = useState('');
+
+  // Keyboard-friendly custom live TV text & 100% editable keywords (nothing fixed!)
+  const [customHeadline, setCustomHeadline] = useState('');
+  const [customSubline, setCustomSubline] = useState('');
+  const [customRunsInput, setCustomRunsInput] = useState('');
+  const [tvKeywords, setTvKeywords] = useState<EditableKeyword[]>(loadInitialTvKeywords);
+  const [editingKeywordsMode, setEditingKeywordsMode] = useState(false);
+  const [editingKeywordId, setEditingKeywordId] = useState<string | null>(null);
+  const [editKwEn, setEditKwEn] = useState('');
+  const [editKwHi, setEditKwHi] = useState('');
+
+  // Quick Edit Match Info inside Camera section
+  const [showMatchEdit, setShowMatchEdit] = useState(false);
+  const [editMatchTitle, setEditMatchTitle] = useState('');
+  const [editMatchVenue, setEditMatchVenue] = useState('');
+  const [editMatchOvers, setEditMatchOvers] = useState(match.oversPerInnings);
 
   const battingTeam = teamsById[summary.battingTeamId];
   const bowlingTeam = teamsById[summary.bowlingTeamId];
@@ -573,17 +647,17 @@ export const CameraBroadcastView: React.FC<CameraBroadcastViewProps> = ({
         s.activeGraphic
       );
       if (logoImgRef.current) {
-        const lw = 96;
-        const lh = 82;
+        const lw = 72;
+        const lh = 61;
         const lx = w - lw - 24;
-        const ly = 18;
+        const ly = 28;
         ctx.save();
-        ctx.globalAlpha = 0.92;
-        ctx.fillStyle = 'rgba(7, 11, 24, 0.72)';
-        ctx.strokeStyle = 'rgba(245, 183, 66, 0.45)';
+        ctx.globalAlpha = 0.94;
+        ctx.fillStyle = 'rgba(7, 11, 24, 0.78)';
+        ctx.strokeStyle = 'rgba(245, 183, 66, 0.48)';
         ctx.lineWidth = 1.5;
         ctx.beginPath();
-        ctx.roundRect(lx - 4, ly - 4, lw + 8, lh + 8, 12);
+        ctx.roundRect(lx - 5, ly - 5, lw + 10, lh + 10, 10);
         ctx.fill();
         ctx.stroke();
         ctx.drawImage(logoImgRef.current, lx, ly, lw, lh);
@@ -721,6 +795,7 @@ export const CameraBroadcastView: React.FC<CameraBroadcastViewProps> = ({
     setEditRuns(ball.runsOffBat);
     setEditExtraType(ball.extraType ?? '');
     setEditIsWicket(ball.isWicket);
+    setEditCommentary(ball.commentary ?? '');
   };
 
   const saveEditBall = async () => {
@@ -731,8 +806,105 @@ export const CameraBroadcastView: React.FC<CameraBroadcastViewProps> = ({
       extras: editExtraType ? Math.max(1, editingBall.extras || 1) : 0,
       isLegalDelivery: editExtraType !== 'WD' && editExtraType !== 'NB',
       isWicket: editIsWicket,
+      commentary: editCommentary.trim() || undefined,
     });
     setEditingBall(null);
+  };
+
+  const saveTvKeywords = (next: EditableKeyword[]) => {
+    setTvKeywords(next);
+    try {
+      window.localStorage.setItem(TV_KEYWORDS_KEY, JSON.stringify(next));
+    } catch {
+      // ignore storage errors
+    }
+  };
+
+  const handleShowCustomGraphic = async (e?: React.FormEvent) => {
+    e?.preventDefault();
+    const text = customHeadline.trim();
+    if (!text) return;
+    await onTriggerGraphic({
+      type: 'PARTNERSHIP',
+      headline: text.slice(0, 48),
+      subline:
+        customSubline.trim().slice(0, 80) ||
+        `${battingTeam?.shortName ?? ''} ${summary.totalRuns}/${summary.wickets} (${summary.oversDisplay})`,
+      accent: 'amber',
+    });
+  };
+
+  const handleSaveCustomKeyword = () => {
+    const enText = customHeadline.trim().slice(0, 36);
+    if (!enText) return;
+    const hiText = customSubline.trim().slice(0, 36) || enText;
+    const nextItem: EditableKeyword = {
+      id: `kw-${Date.now().toString(36)}`,
+      type: 'PARTNERSHIP',
+      en: enText,
+      hi: hiText,
+      accent: 'amber',
+    };
+    saveTvKeywords([nextItem, ...tvKeywords].slice(0, 24));
+    setCustomHeadline('');
+    setCustomSubline('');
+  };
+
+  const startEditKeyword = (kw: EditableKeyword) => {
+    setEditingKeywordId(kw.id);
+    setEditKwEn(kw.en);
+    setEditKwHi(kw.hi);
+  };
+
+  const saveEditedKeyword = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingKeywordId) return;
+    const enVal = editKwEn.trim().slice(0, 36);
+    const hiVal = editKwHi.trim().slice(0, 36);
+    if (!enVal && !hiVal) return;
+    saveTvKeywords(
+      tvKeywords.map((kw) =>
+        kw.id === editingKeywordId
+          ? { ...kw, en: enVal || hiVal, hi: hiVal || enVal }
+          : kw
+      )
+    );
+    setEditingKeywordId(null);
+  };
+
+  const handleRemoveKeyword = (id: string) => {
+    saveTvKeywords(tvKeywords.filter((item) => item.id !== id));
+    if (editingKeywordId === id) setEditingKeywordId(null);
+  };
+
+  const handleResetDefaultKeywords = () => {
+    saveTvKeywords(DEFAULT_TV_KEYWORDS);
+    setEditingKeywordId(null);
+  };
+
+  const handleCustomRunsSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const num = Math.max(0, Math.min(10, Math.floor(Number(customRunsInput))));
+    if (customRunsInput.trim() === '' || Number.isNaN(num)) return;
+    await handleRunTap(num);
+    setCustomRunsInput('');
+  };
+
+  const openMatchEditModal = () => {
+    setEditMatchTitle(match.title);
+    setEditMatchVenue(match.venue);
+    setEditMatchOvers(match.oversPerInnings);
+    setShowMatchEdit(true);
+  };
+
+  const saveMatchEdit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await onAction('update_match_info', {
+      title: editMatchTitle.trim(),
+      venue: editMatchVenue.trim(),
+      oversPerInnings: editMatchOvers,
+    });
+    setShowMatchEdit(false);
   };
 
   const formatTimer = (sec: number) => {
@@ -787,7 +959,7 @@ export const CameraBroadcastView: React.FC<CameraBroadcastViewProps> = ({
       >
         <canvas ref={canvasRef} width={1280} height={720} className="w-full h-full object-cover block" />
 
-        <div className="absolute top-2.5 left-2.5 right-2.5 flex items-center justify-between gap-2 z-20 pointer-events-none">
+        <div className="absolute top-3.5 left-3 right-3 flex items-center justify-between gap-2 z-20 pointer-events-none">
           <div className="flex items-center gap-2 pointer-events-auto">
             {streamSession.isLive && (
               <span className="inline-flex items-center gap-1.5 rounded-lg bg-[#DC2626] px-2.5 py-1 text-xs font-bold text-white shadow">
@@ -1021,13 +1193,23 @@ export const CameraBroadcastView: React.FC<CameraBroadcastViewProps> = ({
               </span>
             )}
           </div>
-          <div className="text-xs font-mono-num text-[#8E9AAF]">
-            CRR <strong className="text-white">{summary.runRate.toFixed(2)}</strong>
-            {summary.target !== undefined && (
-              <span className="ml-2.5 text-[#4ADE80]">
-                {label('Need', 'चाहिए', lang)} <strong>{summary.requiredRuns}</strong> ({summary.remainingBalls})
-              </span>
-            )}
+          <div className="flex items-center gap-2 text-xs font-mono-num text-[#8E9AAF]">
+            <span>
+              CRR <strong className="text-white">{summary.runRate.toFixed(2)}</strong>
+              {summary.target !== undefined && (
+                <span className="ml-2.5 text-[#4ADE80]">
+                  {label('Need', 'चाहिए', lang)} <strong>{summary.requiredRuns}</strong> ({summary.remainingBalls})
+                </span>
+              )}
+            </span>
+            <button
+              type="button"
+              onClick={openMatchEditModal}
+              className="inline-flex items-center gap-1 rounded-lg bg-[#19212E] border border-white/10 px-2 py-1 text-[10px] font-sans font-semibold text-[#FDE68A] hover:bg-[#222C3C] cursor-pointer"
+            >
+              <Pencil className="w-3 h-3" />
+              <span>{label('Edit', 'बदलें', lang)}</span>
+            </button>
           </div>
         </div>
 
@@ -1179,6 +1361,27 @@ export const CameraBroadcastView: React.FC<CameraBroadcastViewProps> = ({
               <span className="text-[10px] mt-0.5">{label('Wicket', 'विकेट', lang)}</span>
             </button>
           </div>
+
+          {/* Keyboard-friendly custom runs typing input */}
+          <form onSubmit={handleCustomRunsSubmit} className="flex items-center gap-2 pt-1">
+            <input
+              type="number"
+              inputMode="numeric"
+              min={0}
+              max={10}
+              value={customRunsInput}
+              onChange={(e) => setCustomRunsInput(e.target.value)}
+              placeholder={label('Type runs (0–10)...', 'रन टाइप करें (0–10)...', lang)}
+              className="flex-1 rounded-xl bg-[#0A0D12] border border-white/12 px-3 py-2.5 text-sm font-mono-num text-white placeholder-[#64748B] focus:outline-none focus:border-[#F5B742]"
+            />
+            <button
+              type="submit"
+              disabled={busy || summary.isInningsComplete || customRunsInput.trim() === ''}
+              className="px-4 py-2.5 rounded-xl bg-[#16A34A] text-white text-xs font-bold cursor-pointer disabled:opacity-40 min-h-[44px]"
+            >
+              {label('Add Run', 'रन जोड़ें', lang)}
+            </button>
+          </form>
         </div>
 
         {/* EXTRAS ROW (WD, NB, B, LB) */}
@@ -1300,37 +1503,194 @@ export const CameraBroadcastView: React.FC<CameraBroadcastViewProps> = ({
           )}
         </div>
 
-        {/* LIVE TV BROADCAST KEYWORDS (HINDI + ENGLISH GRAPHICS ON VIDEO) */}
-        <div className="pt-2 border-t border-white/10 space-y-1.5">
-          <div className="text-[11px] font-semibold text-[#8E9AAF]">
-            {label('Live TV Graphic Keywords', 'लाइव टीवी ग्राफ़िक कीवर्ड', lang)}
-          </div>
-          <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
-            {[
-              { type: 'FOUR' as const, en: 'FOUR', hi: 'चौका!', accent: 'pitch' as const },
-              { type: 'SIX' as const, en: 'SIX', hi: 'छक्का!', accent: 'amber' as const },
-              { type: 'WICKET' as const, en: 'WICKET', hi: 'आउट!', accent: 'crimson' as const },
-              { type: 'WICKET' as const, en: 'LBW APPEAL', hi: 'एलबीडब्ल्यू अपील', accent: 'crimson' as const },
-              { type: 'FREE_HIT' as const, en: 'FREE HIT', hi: 'फ्री हिट', accent: 'amber' as const },
-              { type: 'DRINKS' as const, en: 'DRINKS', hi: 'ड्रिंक्स ब्रेक', accent: 'slate' as const },
-              { type: 'TIMEOUT' as const, en: 'TIMEOUT', hi: 'टाइमआउट', accent: 'amber' as const },
-            ].map((kw) => (
+        {/* LIVE TV BROADCAST KEYWORDS + KEYBOARD CUSTOM TEXT COMPOSER (100% Editable) */}
+        <div className="pt-2.5 border-t border-white/10 space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="text-[11px] font-semibold text-[#FDE68A]">
+              {label('Type Custom Text / Edit Any Keyword', 'अपना टेक्स्ट टाइप करें / कोई भी कीवर्ड बदलें', lang)}
+            </div>
+            <div className="flex items-center gap-1.5">
+              {editingKeywordsMode && (
+                <button
+                  type="button"
+                  onClick={handleResetDefaultKeywords}
+                  className="px-2.5 py-1 rounded-lg bg-[#19212E] border border-white/10 text-[10px] font-semibold text-[#94A3B8] hover:text-white cursor-pointer"
+                >
+                  {label('Reset', 'रीसेट', lang)}
+                </button>
+              )}
               <button
-                key={kw.en}
                 type="button"
-                onClick={() =>
-                  onTriggerGraphic({
-                    type: kw.type,
-                    headline: lang === 'hi' ? kw.hi : lang === 'en' ? kw.en : `${kw.en} · ${kw.hi}`,
-                    subline: `${battingTeam?.shortName ?? ''} ${summary.totalRuns}/${summary.wickets} (${summary.oversDisplay})`,
-                    accent: kw.accent,
-                  })
-                }
-                className="px-3 py-2 rounded-lg bg-[#0A0D12] border border-white/12 text-[11px] font-bold text-white hover:bg-[#19212E] whitespace-nowrap shrink-0 cursor-pointer min-h-[38px]"
+                onClick={() => {
+                  setEditingKeywordsMode((v) => !v);
+                  setEditingKeywordId(null);
+                }}
+                className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border text-[10px] font-bold cursor-pointer ${
+                  editingKeywordsMode
+                    ? 'bg-[#F59E0B] text-[#0A0D12] border-[#FBBF24]'
+                    : 'bg-[#19212E] text-[#CBD5E1] border-white/12 hover:text-white'
+                }`}
               >
-                {label(kw.en, kw.hi, lang)}
+                <Pencil className="w-3 h-3" />
+                <span>{editingKeywordsMode ? label('Done', 'हो गया', lang) : label('Edit Keys', 'कीवर्ड बदलें', lang)}</span>
               </button>
-            ))}
+            </div>
+          </div>
+
+          <form onSubmit={handleShowCustomGraphic} className="space-y-2">
+            <div className="flex items-center gap-2">
+              <input
+                type="text"
+                inputMode="text"
+                enterKeyHint="send"
+                maxLength={48}
+                value={customHeadline}
+                onChange={(e) => setCustomHeadline(e.target.value)}
+                placeholder={label('Type headline (Hindi, English, Hinglish...)', 'कुछ भी टाइप करें (जैसे: शानदार छक्का!)', lang)}
+                className="flex-1 rounded-xl bg-[#0A0D12] border border-amber-400/30 px-3 py-2.5 text-sm text-white placeholder-[#64748B] focus:outline-none focus:border-[#F5B742]"
+              />
+              <button
+                type="submit"
+                disabled={!customHeadline.trim()}
+                className="px-3.5 py-2.5 rounded-xl bg-[#F59E0B] hover:bg-[#D97706] text-[#0A0D12] text-xs font-bold inline-flex items-center gap-1 cursor-pointer disabled:opacity-40 min-h-[44px] shrink-0"
+              >
+                <Send className="w-3.5 h-3.5" />
+                <span>{label('Show', 'दिखाएं', lang)}</span>
+              </button>
+            </div>
+            <div className="flex items-center gap-2">
+              <input
+                type="text"
+                inputMode="text"
+                maxLength={80}
+                value={customSubline}
+                onChange={(e) => setCustomSubline(e.target.value)}
+                placeholder={label('Optional Hindi/subline label...', 'हिंदी या नीचे की लाइन (वैकल्पिक)...', lang)}
+                className="flex-1 rounded-xl bg-[#0A0D12] border border-white/12 px-3 py-2 text-sm text-white placeholder-[#64748B] focus:outline-none focus:border-[#F5B742]"
+              />
+              <button
+                type="button"
+                onClick={handleSaveCustomKeyword}
+                disabled={!customHeadline.trim()}
+                className="px-3 py-2 rounded-xl bg-[#19212E] border border-white/12 text-xs font-semibold text-white inline-flex items-center gap-1 hover:bg-[#222C3C] cursor-pointer disabled:opacity-40 min-h-[42px] shrink-0"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>{label('Add Key', 'जोड़ें', lang)}</span>
+              </button>
+            </div>
+          </form>
+
+          {editingKeywordId && (
+            <form
+              onSubmit={saveEditedKeyword}
+              className="rounded-xl bg-[#0A0D12] border border-amber-400/45 p-3 space-y-2"
+            >
+              <div className="text-[11px] font-semibold text-[#FDE68A]">
+                {label('Rename Keyword (Type with keyboard)', 'कीवर्ड का नाम बदलें (कीबोर्ड से टाइप करें)', lang)}
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <input
+                  type="text"
+                  autoFocus
+                  maxLength={36}
+                  value={editKwEn}
+                  onChange={(e) => setEditKwEn(e.target.value)}
+                  placeholder="English text..."
+                  className="rounded-lg bg-[#121720] border border-white/15 px-3 py-2 text-sm text-white"
+                />
+                <input
+                  type="text"
+                  maxLength={36}
+                  value={editKwHi}
+                  onChange={(e) => setEditKwHi(e.target.value)}
+                  placeholder="हिंदी टेक्स्ट..."
+                  className="rounded-lg bg-[#121720] border border-white/15 px-3 py-2 text-sm text-white"
+                />
+              </div>
+              <div className="flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setEditingKeywordId(null)}
+                  className="px-3 py-1.5 rounded-lg bg-[#19212E] text-xs font-semibold text-[#CBD5E1] cursor-pointer"
+                >
+                  {label('Cancel', 'रद्द करें', lang)}
+                </button>
+                <button
+                  type="submit"
+                  className="px-3.5 py-1.5 rounded-lg bg-[#16A34A] text-xs font-bold text-white cursor-pointer"
+                >
+                  {label('Save Name', 'सेव करें', lang)}
+                </button>
+              </div>
+            </form>
+          )}
+
+          <div className="flex flex-wrap items-center gap-1.5">
+            {tvKeywords.map((kw) => {
+              const display =
+                kw.en === kw.hi ? kw.en : label(kw.en, kw.hi, lang);
+              return (
+                <div
+                  key={kw.id}
+                  className={`inline-flex items-center rounded-lg border overflow-hidden ${
+                    editingKeywordsMode
+                      ? 'bg-[#19212E] border-amber-400/40'
+                      : 'bg-[#0A0D12] border-white/12'
+                  }`}
+                >
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (editingKeywordsMode) {
+                        startEditKeyword(kw);
+                      } else {
+                        void onTriggerGraphic({
+                          type: kw.type,
+                          headline:
+                            kw.en === kw.hi
+                              ? kw.en
+                              : lang === 'hi'
+                                ? kw.hi
+                                : lang === 'en'
+                                  ? kw.en
+                                  : `${kw.en} · ${kw.hi}`,
+                          subline: `${battingTeam?.shortName ?? ''} ${summary.totalRuns}/${summary.wickets} (${summary.oversDisplay})`,
+                          accent: kw.accent,
+                        });
+                      }
+                    }}
+                    className="px-3 py-2 text-[11px] font-bold text-white hover:bg-[#19212E] whitespace-nowrap cursor-pointer min-h-[38px]"
+                  >
+                    {display}
+                  </button>
+                  {editingKeywordsMode && (
+                    <>
+                      <button
+                        type="button"
+                        aria-label={`Edit ${kw.en}`}
+                        onClick={() => startEditKeyword(kw)}
+                        className="px-2 py-2 text-[#FDE68A] hover:bg-white/10 cursor-pointer border-l border-white/10 min-h-[38px]"
+                      >
+                        <Pencil className="w-3 h-3" />
+                      </button>
+                      <button
+                        type="button"
+                        aria-label={`Remove ${kw.en}`}
+                        onClick={() => handleRemoveKeyword(kw.id)}
+                        className="px-2 py-2 text-[#94A3B8] hover:text-[#F87171] hover:bg-white/10 cursor-pointer border-l border-white/10 min-h-[38px]"
+                      >
+                        <X className="w-3 h-3" />
+                      </button>
+                    </>
+                  )}
+                </div>
+              );
+            })}
+            {tvKeywords.length === 0 && (
+              <p className="text-[11px] text-[#8E9AAF] py-1">
+                {label('No keywords yet — type above and tap Add Key.', 'कोई कीवर्ड नहीं — ऊपर टाइप करके जोड़ें।', lang)}
+              </p>
+            )}
           </div>
         </div>
       </div>
@@ -1406,17 +1766,20 @@ export const CameraBroadcastView: React.FC<CameraBroadcastViewProps> = ({
 
             {(wicketType === 'Caught' || wicketType === 'Run Out' || wicketType === 'Stumped') && (
               <label className="block text-xs text-[#8E9AAF] space-y-1">
-                <span>{label('Fielder / Keeper', 'फील्डर / कीपर', lang)}</span>
-                <select
+                <span>{label('Fielder / Keeper (type or pick)', 'फील्डर / कीपर (टाइप करें या चुनें)', lang)}</span>
+                <input
+                  type="text"
+                  list="cam-fielder-options"
                   value={fielderName}
                   onChange={(e) => setFielderName(e.target.value)}
-                  className="w-full rounded-xl bg-[#19212E] border border-white/10 px-3 py-2.5 text-sm text-white"
-                >
-                  <option value="">{label('Select fielder', 'फील्डर चुनें', lang)}</option>
+                  placeholder={label('Type fielder name...', 'फील्डर का नाम टाइप करें...', lang)}
+                  className="w-full rounded-xl bg-[#19212E] border border-white/10 px-3 py-2.5 text-sm text-white placeholder-[#64748B]"
+                />
+                <datalist id="cam-fielder-options">
                   {(bowlingTeam?.players ?? []).map((p) => (
-                    <option key={p.id} value={p.name}>{p.name}</option>
+                    <option key={p.id} value={p.name} />
                   ))}
-                </select>
+                </datalist>
               </label>
             )}
 
@@ -1575,6 +1938,17 @@ export const CameraBroadcastView: React.FC<CameraBroadcastViewProps> = ({
                 </option>
               ))}
             </select>
+            <label className="block text-xs text-[#8E9AAF] space-y-1">
+              <span>{label('Commentary / Note', 'कमेंट्री / नोट', lang)}</span>
+              <input
+                type="text"
+                maxLength={140}
+                value={editCommentary}
+                onChange={(e) => setEditCommentary(e.target.value)}
+                placeholder={label('Type Hindi / English note...', 'हिंदी या इंग्लिश नोट लिखें...', lang)}
+                className="w-full rounded-xl bg-[#19212E] border border-white/10 px-3 py-2.5 text-sm text-white placeholder-[#64748B]"
+              />
+            </label>
             <label className="flex items-center gap-2.5 text-sm text-white cursor-pointer">
               <input
                 type="checkbox"
@@ -1593,6 +1967,67 @@ export const CameraBroadcastView: React.FC<CameraBroadcastViewProps> = ({
               </button>
             </div>
           </div>
+        </div>
+      )}
+
+      {/* EDIT MATCH INFO MODAL (inside Camera view too) */}
+      {showMatchEdit && (
+        <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/75 backdrop-blur-sm">
+          <form
+            onSubmit={saveMatchEdit}
+            className="w-full sm:max-w-sm rounded-t-3xl sm:rounded-2xl bg-[#121720] border border-white/10 p-5 space-y-3.5"
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="font-display text-2xl font-bold text-white">
+                {label('Edit Match Info', 'मैच जानकारी बदलें', lang)}
+              </h3>
+              <button type="button" onClick={() => setShowMatchEdit(false)} className="p-2 text-[#8E9AAF] hover:text-white cursor-pointer">
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <label className="block text-xs text-[#8E9AAF] space-y-1">
+              <span>{label('Match Title', 'मैच का नाम', lang)}</span>
+              <input
+                type="text"
+                required
+                maxLength={80}
+                value={editMatchTitle}
+                onChange={(e) => setEditMatchTitle(e.target.value)}
+                className="w-full rounded-xl bg-[#19212E] border border-white/10 px-3 py-2.5 text-sm text-white"
+              />
+            </label>
+            <label className="block text-xs text-[#8E9AAF] space-y-1">
+              <span>{label('Ground / Venue', 'मैदान / जगह', lang)}</span>
+              <input
+                type="text"
+                required
+                maxLength={80}
+                value={editMatchVenue}
+                onChange={(e) => setEditMatchVenue(e.target.value)}
+                className="w-full rounded-xl bg-[#19212E] border border-white/10 px-3 py-2.5 text-sm text-white"
+              />
+            </label>
+            <label className="block text-xs text-[#8E9AAF] space-y-1">
+              <span>{label('Overs per Innings', 'कुल ओवर', lang)}</span>
+              <input
+                type="number"
+                inputMode="numeric"
+                min={1}
+                max={90}
+                value={editMatchOvers}
+                onChange={(e) => setEditMatchOvers(Number(e.target.value) || 20)}
+                className="w-full rounded-xl bg-[#19212E] border border-white/10 px-3 py-2.5 text-sm font-mono-num text-white"
+              />
+            </label>
+            <div className="flex gap-2 pt-1">
+              <button type="button" onClick={() => setShowMatchEdit(false)} className="flex-1 py-3 rounded-xl bg-[#19212E] text-[#CBD5E1] text-sm font-semibold cursor-pointer">
+                {label('Cancel', 'रद्द', lang)}
+              </button>
+              <button type="submit" className="flex-1 py-3 rounded-xl bg-[#16A34A] text-white text-sm font-bold cursor-pointer">
+                {label('Save', 'सेव करें', lang)}
+              </button>
+            </div>
+          </form>
         </div>
       )}
 

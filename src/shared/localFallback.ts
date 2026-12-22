@@ -63,6 +63,7 @@ export function applyLocalBall(
     dismissedPlayerId?: string;
     fielderName?: string;
     nextBatterId?: string;
+    commentary?: string;
   }
 ): {
   db: DatabaseState;
@@ -99,6 +100,7 @@ export function applyLocalBall(
     wicketType: isWicket ? payload.wicketType || 'Bowled' : undefined,
     dismissedPlayerId: isWicket ? payload.dismissedPlayerId || inn.strikerId : undefined,
     fielderName: isWicket ? payload.fielderName : undefined,
+    commentary: payload.commentary?.trim().slice(0, 140) || undefined,
     timestamp: new Date().toISOString(),
   };
 
@@ -242,6 +244,18 @@ export function applyLocalAction(
     });
     match.currentInningsIndex = match.innings.length - 1;
     match.status = 'live';
+  } else if (action === 'update_match_info') {
+    if (typeof data.title === 'string' && data.title.trim()) {
+      match.title = data.title.trim().slice(0, 80);
+    }
+    if (typeof data.venue === 'string' && data.venue.trim()) {
+      match.venue = data.venue.trim().slice(0, 80);
+    }
+    if (data.oversPerInnings !== undefined) {
+      const nextOvers = Math.max(1, Math.min(90, Math.floor(Number(data.oversPerInnings) || match.oversPerInnings)));
+      match.oversPerInnings = nextOvers;
+      if (inn) inn.maxOvers = nextOvers;
+    }
   } else if (action === 'trigger_graphic' && data.graphic && typeof data.graphic === 'object') {
     const g = data.graphic as Omit<BroadcastGraphicEvent, 'id' | 'timestamp'>;
     graphic = { ...g, id: uid('gfx'), timestamp: Date.now() };

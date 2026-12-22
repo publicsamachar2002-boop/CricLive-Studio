@@ -76,7 +76,7 @@ export const LiveViewerPage: React.FC<LiveViewerPageProps> = ({ matchId, onExit 
 
   return (
     <div className="min-h-screen bg-[#0A0D12] text-[#F4F6F9]">
-      <header className="sticky top-0 z-30 bg-[#0A0D12]/90 backdrop-blur-md border-b border-white/10 px-4 sm:px-6 h-14 flex items-center justify-between gap-4">
+      <header className="sticky top-0 z-30 bg-[#070B18]/95 backdrop-blur-md border-b border-white/10 px-3 sm:px-6 pt-safe pb-2.5 min-h-[60px] flex items-center justify-between gap-3">
         <button
           type="button"
           onClick={onExit}
@@ -89,7 +89,7 @@ export const LiveViewerPage: React.FC<LiveViewerPageProps> = ({ matchId, onExit 
           <img
             src="/assets/aistudio/Breaking24Sports_logo_9175c00e.png"
             alt="Breaking 24 Sports"
-            className="w-8 h-8 rounded-lg object-cover border border-white/10 shrink-0"
+            className="w-8 h-8 rounded-lg object-contain bg-[#070B18] p-0.5 border border-amber-400/30 shrink-0"
           />
           <div className="font-display text-xl font-bold tracking-tight truncate">
             {match.title}

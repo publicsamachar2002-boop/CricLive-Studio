@@ -5,6 +5,7 @@ import {
   ExternalLink,
   Eye,
   Radio,
+  Send,
   Sliders,
   Tv,
 } from 'lucide-react';
@@ -59,6 +60,13 @@ export const StreamControlView: React.FC<StreamControlViewProps> = ({
   const [streamKey, setStreamKey] = useState('');
   const [copied, setCopied] = useState(false);
   const [elapsedSec, setElapsedSec] = useState(0);
+  const [destLabel, setDestLabel] = useState(streamSession.destinationLabel);
+  const [customHeadline, setCustomHeadline] = useState('');
+  const [customSubline, setCustomSubline] = useState('');
+
+  useEffect(() => {
+    setDestLabel(streamSession.destinationLabel);
+  }, [streamSession.destinationLabel]);
 
   useEffect(() => {
     if (!streamSession.isLive || !streamSession.startedAt) {
@@ -253,6 +261,29 @@ export const StreamControlView: React.FC<StreamControlViewProps> = ({
             ))}
           </div>
 
+          <label className="block text-[11px] font-semibold text-[#8E9AAF] space-y-1">
+            <span>Broadcast / Destination Label (Editable)</span>
+            <div className="flex items-center gap-2">
+              <input
+                type="text"
+                inputMode="text"
+                maxLength={48}
+                value={destLabel}
+                onChange={(e) => setDestLabel(e.target.value)}
+                placeholder="Type label (e.g. Final Match Live / YouTube)..."
+                className="flex-1 rounded-xl bg-[#0A0D12] border border-white/12 px-3 py-2 text-sm text-white placeholder-[#64748B] focus:outline-none focus:border-[#F5B742]"
+              />
+              <button
+                type="button"
+                disabled={!destLabel.trim() || destLabel.trim() === streamSession.destinationLabel}
+                onClick={() => onUpdateSession({ destinationLabel: destLabel.trim() })}
+                className="px-3 py-2 rounded-xl bg-[#19212E] border border-white/12 text-xs font-bold text-white hover:bg-[#222C3C] disabled:opacity-40 cursor-pointer min-h-[40px] shrink-0"
+              >
+                Save
+              </button>
+            </div>
+          </label>
+
           {streamSession.platform !== 'link' && (
             <div className="space-y-2.5 pt-1">
               <input
@@ -338,12 +369,57 @@ export const StreamControlView: React.FC<StreamControlViewProps> = ({
           })}
         </div>
 
-        {/* One-Click TV Graphics Triggers */}
-        <div>
-          <div className="text-xs font-semibold text-[#8E9AAF] mb-2 flex items-center gap-1.5">
+        {/* One-Click TV Graphics Triggers + Custom Typing Box */}
+        <div className="space-y-3">
+          <div className="text-xs font-semibold text-[#8E9AAF] flex items-center gap-1.5">
             <Sliders className="w-3.5 h-3.5" />
-            <span>Push Live Graphic</span>
+            <span>Push Live Graphic (Type Anything or Use Quick Buttons)</span>
           </div>
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              const text = customHeadline.trim();
+              if (!text) return;
+              await onTriggerGraphic({
+                type: 'PARTNERSHIP',
+                headline: text.slice(0, 48),
+                subline:
+                  customSubline.trim().slice(0, 80) ||
+                  `${battingTeam?.shortName ?? ''} ${summary.totalRuns}/${summary.wickets} (${summary.oversDisplay})`,
+                accent: 'amber',
+              });
+              setCustomHeadline('');
+              setCustomSubline('');
+            }}
+            className="grid grid-cols-1 sm:grid-cols-[1fr_1fr_auto] gap-2"
+          >
+            <input
+              type="text"
+              inputMode="text"
+              maxLength={48}
+              value={customHeadline}
+              onChange={(e) => setCustomHeadline(e.target.value)}
+              placeholder="Type headline (Hindi / English)..."
+              className="rounded-xl bg-[#0A0D12] border border-amber-400/30 px-3 py-2.5 text-sm text-white placeholder-[#64748B] focus:outline-none focus:border-[#F5B742]"
+            />
+            <input
+              type="text"
+              inputMode="text"
+              maxLength={80}
+              value={customSubline}
+              onChange={(e) => setCustomSubline(e.target.value)}
+              placeholder="Optional subline text..."
+              className="rounded-xl bg-[#0A0D12] border border-white/12 px-3 py-2.5 text-sm text-white placeholder-[#64748B] focus:outline-none focus:border-[#F5B742]"
+            />
+            <button
+              type="submit"
+              disabled={!customHeadline.trim()}
+              className="px-4 py-2.5 rounded-xl bg-[#F59E0B] hover:bg-[#D97706] text-[#0A0D12] text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-40 min-h-[44px]"
+            >
+              <Send className="w-3.5 h-3.5" />
+              <span>Send Live</span>
+            </button>
+          </form>
           <div className="flex flex-wrap gap-2">
             <button
               type="button"

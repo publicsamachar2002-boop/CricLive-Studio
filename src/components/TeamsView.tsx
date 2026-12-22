@@ -1,5 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import {
+  Check,
+  Pencil,
   Plus,
   Trash2,
   Trophy,
@@ -82,6 +84,17 @@ export const TeamsView: React.FC<TeamsViewProps> = ({
   const [playerRole, setPlayerRole] = useState<PlayerRole>('All-Rounder');
   const [playerJersey, setPlayerJersey] = useState('');
   const [playerPhoto, setPlayerPhoto] = useState<string | undefined>(undefined);
+
+  // Edit existing team / player inline (nothing is fixed — tap to type & rename)
+  const [editingTeam, setEditingTeam] = useState(false);
+  const [editTeamName, setEditTeamName] = useState('');
+  const [editTeamShort, setEditTeamShort] = useState('');
+  const [editTeamCity, setEditTeamCity] = useState('');
+
+  const [editingPlayerId, setEditingPlayerId] = useState<string | null>(null);
+  const [editPlayerName, setEditPlayerName] = useState('');
+  const [editPlayerRole, setEditPlayerRole] = useState<PlayerRole>('Batter');
+  const [editPlayerJersey, setEditPlayerJersey] = useState('');
 
   const handlePlayerPhoto = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -188,6 +201,48 @@ export const TeamsView: React.FC<TeamsViewProps> = ({
     await onUpdateTeam(activeTeam.id, {
       players: activeTeam.players.filter((p) => p.id !== playerId),
     });
+  };
+
+  const openEditTeam = () => {
+    if (!activeTeam) return;
+    setEditTeamName(activeTeam.name);
+    setEditTeamShort(activeTeam.shortName);
+    setEditTeamCity(activeTeam.city ?? '');
+    setEditingTeam(true);
+  };
+
+  const saveEditTeam = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!activeTeam || !editTeamName.trim()) return;
+    await onUpdateTeam(activeTeam.id, {
+      name: editTeamName.trim(),
+      shortName: (editTeamShort.trim() || editTeamName.trim().slice(0, 3)).toUpperCase(),
+      city: editTeamCity.trim() || undefined,
+    });
+    setEditingTeam(false);
+  };
+
+  const startEditPlayer = (p: Player) => {
+    setEditingPlayerId(p.id);
+    setEditPlayerName(p.name);
+    setEditPlayerRole(p.role);
+    setEditPlayerJersey(p.jerseyNumber !== undefined ? String(p.jerseyNumber) : '');
+  };
+
+  const saveEditPlayer = async (playerId: string) => {
+    if (!activeTeam || !editPlayerName.trim()) return;
+    const nextPlayers = activeTeam.players.map((p) =>
+      p.id === playerId
+        ? {
+            ...p,
+            name: editPlayerName.trim(),
+            role: editPlayerRole,
+            jerseyNumber: editPlayerJersey.trim() ? Number(editPlayerJersey) : undefined,
+          }
+        : p
+    );
+    await onUpdateTeam(activeTeam.id, { players: nextPlayers });
+    setEditingPlayerId(null);
   };
 
   return (
@@ -342,12 +397,66 @@ export const TeamsView: React.FC<TeamsViewProps> = ({
 
           {activeTeam && (
             <div className="lg:col-span-8 rounded-2xl bg-[#121720] border border-white/10 p-4 space-y-4">
-              <div className="flex items-center justify-between">
-                <div>
-                  <h3 className="font-display text-2xl font-bold text-white">{activeTeam.name}</h3>
-                  <p className="text-xs text-[#8E9AAF]">{activeTeam.city ?? 'Club squad'} · {activeTeam.players.length} registered players</p>
+              {editingTeam ? (
+                <form onSubmit={saveEditTeam} className="space-y-2 rounded-xl bg-[#0A0D12] border border-amber-400/30 p-3">
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                    <input
+                      type="text"
+                      required
+                      value={editTeamName}
+                      onChange={(e) => setEditTeamName(e.target.value)}
+                      placeholder="Team name"
+                      className="sm:col-span-2 rounded-lg bg-[#121720] border border-white/12 px-3 py-2 text-sm text-white"
+                    />
+                    <input
+                      type="text"
+                      maxLength={4}
+                      value={editTeamShort}
+                      onChange={(e) => setEditTeamShort(e.target.value.toUpperCase())}
+                      placeholder="Short"
+                      className="rounded-lg bg-[#121720] border border-white/12 px-3 py-2 text-sm font-mono-num uppercase text-white"
+                    />
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    <input
+                      type="text"
+                      value={editTeamCity}
+                      onChange={(e) => setEditTeamCity(e.target.value)}
+                      placeholder="City / Ground"
+                      className="flex-1 min-w-[140px] rounded-lg bg-[#121720] border border-white/12 px-3 py-2 text-sm text-white"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setEditingTeam(false)}
+                      className="px-3 py-2 rounded-lg bg-[#19212E] text-xs font-semibold text-[#CBD5E1] cursor-pointer"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="submit"
+                      className="px-3.5 py-2 rounded-lg bg-[#16A34A] text-xs font-bold text-white inline-flex items-center gap-1 cursor-pointer"
+                    >
+                      <Check className="w-3.5 h-3.5" />
+                      Save
+                    </button>
+                  </div>
+                </form>
+              ) : (
+                <div className="flex items-center justify-between gap-2">
+                  <div>
+                    <h3 className="font-display text-2xl font-bold text-white">{activeTeam.name}</h3>
+                    <p className="text-xs text-[#8E9AAF]">{activeTeam.city ?? 'Club squad'} · {activeTeam.players.length} registered players</p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={openEditTeam}
+                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-[#19212E] border border-white/10 text-xs font-semibold text-[#FDE68A] hover:bg-[#222C3C] cursor-pointer min-h-[38px]"
+                  >
+                    <Pencil className="w-3.5 h-3.5" />
+                    <span>Edit Team</span>
+                  </button>
                 </div>
-              </div>
+              )}
 
               <form onSubmit={addPlayer} className="flex flex-wrap gap-2">
                 <input
@@ -390,36 +499,98 @@ export const TeamsView: React.FC<TeamsViewProps> = ({
               </form>
 
               <div className="divide-y divide-white/8">
-                {activeTeam.players.map((p) => (
-                  <div key={p.id} className="py-2.5 flex items-center justify-between gap-3">
-                    <div className="flex items-center gap-3">
-                      {p.photoUrl ? (
-                        <img
-                          src={p.photoUrl}
-                          alt={p.name}
-                          referrerPolicy="no-referrer"
-                          className="w-9 h-9 rounded-full object-cover border border-white/15 shrink-0"
+                {activeTeam.players.map((p) => {
+                  const isEditing = editingPlayerId === p.id;
+                  if (isEditing) {
+                    return (
+                      <div key={p.id} className="py-2.5 flex flex-wrap items-center gap-2">
+                        <input
+                          type="text"
+                          value={editPlayerName}
+                          onChange={(e) => setEditPlayerName(e.target.value)}
+                          placeholder="Player name"
+                          className="flex-1 min-w-[140px] rounded-lg bg-[#0A0D12] border border-amber-400/35 px-3 py-2 text-sm text-white"
                         />
-                      ) : (
-                        <span className="w-9 h-9 rounded-full bg-[#19212E] border border-white/10 flex items-center justify-center text-xs font-bold font-mono-num text-[#CBD5E1] shrink-0">
-                          {p.jerseyNumber ?? '—'}
-                        </span>
-                      )}
-                      <div>
-                        <div className="text-sm font-semibold text-white">{p.name}</div>
-                        <div className="text-xs text-[#8E9AAF]">{p.role}</div>
+                        <select
+                          value={editPlayerRole}
+                          onChange={(e) => setEditPlayerRole(e.target.value as PlayerRole)}
+                          className="rounded-lg bg-[#0A0D12] border border-white/12 px-2.5 py-2 text-sm text-white"
+                        >
+                          <option value="Batter">Batter</option>
+                          <option value="Bowler">Bowler</option>
+                          <option value="All-Rounder">All-Rounder</option>
+                          <option value="Wicketkeeper">Wicketkeeper</option>
+                        </select>
+                        <input
+                          type="number"
+                          inputMode="numeric"
+                          min={0}
+                          max={999}
+                          value={editPlayerJersey}
+                          onChange={(e) => setEditPlayerJersey(e.target.value)}
+                          placeholder="#"
+                          className="w-16 rounded-lg bg-[#0A0D12] border border-white/12 px-2.5 py-2 text-sm font-mono-num text-white"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => saveEditPlayer(p.id)}
+                          aria-label="Save player"
+                          className="p-2 rounded-lg bg-[#16A34A] text-white cursor-pointer min-h-[38px] min-w-[38px] flex items-center justify-center"
+                        >
+                          <Check className="w-4 h-4" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setEditingPlayerId(null)}
+                          aria-label="Cancel edit"
+                          className="p-2 rounded-lg bg-[#19212E] text-[#CBD5E1] cursor-pointer min-h-[38px] min-w-[38px] flex items-center justify-center"
+                        >
+                          <X className="w-4 h-4" />
+                        </button>
+                      </div>
+                    );
+                  }
+                  return (
+                    <div key={p.id} className="py-2.5 flex items-center justify-between gap-3">
+                      <div className="flex items-center gap-3 min-w-0">
+                        {p.photoUrl ? (
+                          <img
+                            src={p.photoUrl}
+                            alt={p.name}
+                            referrerPolicy="no-referrer"
+                            className="w-9 h-9 rounded-full object-cover border border-white/15 shrink-0"
+                          />
+                        ) : (
+                          <span className="w-9 h-9 rounded-full bg-[#19212E] border border-white/10 flex items-center justify-center text-xs font-bold font-mono-num text-[#CBD5E1] shrink-0">
+                            {p.jerseyNumber ?? '—'}
+                          </span>
+                        )}
+                        <div className="min-w-0">
+                          <div className="text-sm font-semibold text-white truncate">{p.name}</div>
+                          <div className="text-xs text-[#8E9AAF]">{p.role}</div>
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-1 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => startEditPlayer(p)}
+                          aria-label="Edit player"
+                          className="p-2 rounded-lg text-[#94A3B8] hover:text-[#FDE68A] cursor-pointer"
+                        >
+                          <Pencil className="w-4 h-4" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => removePlayer(p.id)}
+                          aria-label="Remove player"
+                          className="p-2 rounded-lg text-[#64748B] hover:text-[#F87171] cursor-pointer"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
                       </div>
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => removePlayer(p.id)}
-                      aria-label="Remove player"
-                      className="p-2 rounded-lg text-[#64748B] hover:text-[#F87171] cursor-pointer"
-                    >
-                      <Trash2 className="w-4 h-4" />
-                    </button>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             </div>
           )}
