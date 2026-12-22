@@ -37,7 +37,7 @@ export const PWAInstallButton: React.FC = () => {
           <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-4">
             <div className="w-full max-w-sm rounded-2xl bg-[#121720] border border-white/10 p-6 shadow-2xl">
               <div className="flex items-center justify-between gap-4">
-                <h3 className="text-lg font-bold text-white">Install CricLive Studio</h3>
+                <h3 className="text-lg font-bold text-white">Install Breaking 24 Sports</h3>
                 <button
                   type="button"
                   onClick={() => setShowIOSGuide(false)}

@@ -85,8 +85,15 @@ export const LiveViewerPage: React.FC<LiveViewerPageProps> = ({ matchId, onExit 
           <ArrowLeft className="w-4 h-4" />
           <span>Studio</span>
         </button>
-        <div className="font-display text-xl font-bold tracking-tight truncate">
-          {match.title}
+        <div className="flex items-center gap-2 min-w-0">
+          <img
+            src="/assets/aistudio/Breaking24Sports_logo_9175c00e.png"
+            alt="Breaking 24 Sports"
+            className="w-8 h-8 rounded-lg object-cover border border-white/10 shrink-0"
+          />
+          <div className="font-display text-xl font-bold tracking-tight truncate">
+            {match.title}
+          </div>
         </div>
         <div className="inline-flex items-center gap-1.5 text-xs font-mono-num text-[#CBD5E1] shrink-0">
           <Eye className="w-3.5 h-3.5 text-[#4ADE80]" />

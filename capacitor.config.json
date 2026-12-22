@@ -1,6 +1,6 @@
 {
-  "appId": "com.criclive.studio",
-  "appName": "CricLive Studio",
+  "appId": "com.breaking24sports.app",
+  "appName": "Breaking 24 Sports",
   "webDir": "dist",
   "server": {
     "androidScheme": "https"

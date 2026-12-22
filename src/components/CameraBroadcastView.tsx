@@ -272,6 +272,7 @@ export const CameraBroadcastView: React.FC<CameraBroadcastViewProps> = ({
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const fallbackImgRef = useRef<HTMLImageElement | null>(null);
+  const logoImgRef = useRef<HTMLImageElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const recorderRef = useRef<MediaRecorder | null>(null);
   const recordedChunksRef = useRef<Blob[]>([]);
@@ -352,6 +353,11 @@ export const CameraBroadcastView: React.FC<CameraBroadcastViewProps> = ({
     img.src = DEFAULT_THUMBNAILS.ground;
     img.onload = () => {
       fallbackImgRef.current = img;
+    };
+    const logo = new Image();
+    logo.src = '/assets/aistudio/Breaking24Sports_logo_9175c00e.png';
+    logo.onload = () => {
+      logoImgRef.current = logo;
     };
   }, []);
 
@@ -566,6 +572,23 @@ export const CameraBroadcastView: React.FC<CameraBroadcastViewProps> = ({
         s.streamSession,
         s.activeGraphic
       );
+      if (logoImgRef.current) {
+        const lw = 96;
+        const lh = 82;
+        const lx = w - lw - 24;
+        const ly = 18;
+        ctx.save();
+        ctx.globalAlpha = 0.92;
+        ctx.fillStyle = 'rgba(7, 11, 24, 0.72)';
+        ctx.strokeStyle = 'rgba(245, 183, 66, 0.45)';
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.roundRect(lx - 4, ly - 4, lw + 8, lh + 8, 12);
+        ctx.fill();
+        ctx.stroke();
+        ctx.drawImage(logoImgRef.current, lx, ly, lw, lh);
+        ctx.restore();
+      }
       rafRef.current = requestAnimationFrame(renderFrame);
     };
 

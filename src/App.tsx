@@ -5,10 +5,12 @@ import {
   Film,
   Radio,
   Share2,
+  UserCircle,
   Users,
 } from 'lucide-react';
 import type {
   AppBootstrapPayload,
+  AuthUser,
   BallEvent,
   BroadcastGraphicEvent,
   ExtraType,
@@ -35,6 +37,13 @@ import {
   saveLocalDb,
 } from './shared/localFallback.ts';
 import type { DatabaseState } from './shared/seedData.ts';
+import {
+  getActiveLocalUser,
+  localDeleteAccount,
+  localLogin,
+  localLogout,
+  localSignUp,
+} from './shared/localAuth.ts';
 import { useMatchSocket } from './hooks/useMatchSocket.ts';
 import { OfflineIndicator, PWAInstallButton } from './components/PWAWidgets.tsx';
 import { BroadcastGraphicOverlay } from './components/BroadcastScorebug.tsx';
@@ -45,6 +54,7 @@ import { HighlightsView } from './components/HighlightsView.tsx';
 import { TeamsView } from './components/TeamsView.tsx';
 import { LiveViewerPage } from './components/LiveViewerPage.tsx';
 import { AdSlotBanner } from './components/AdSlotBanner.tsx';
+import { AccountLegalModal, type AccountLegalTab } from './components/AccountLegalModal.tsx';
 
 const DEFAULT_OVERLAY: StreamOverlaySettings = {
   showScorebug: true,
@@ -73,7 +83,16 @@ export default function App() {
   const [activeGraphic, setActiveGraphic] = useState<BroadcastGraphicEvent | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   const [standaloneMode, setStandaloneMode] = useState(false);
+  const [legalModalOpen, setLegalModalOpen] = useState(false);
+  const [legalModalTab, setLegalModalTab] = useState<AccountLegalTab>('account');
+  const [authUser, setAuthUser] = useState<AuthUser | null>(null);
+  const [authToken, setAuthToken] = useState<string | null>(null);
   const localDbRef = useRef<DatabaseState | null>(null);
+
+  const openLegalModal = (target: AccountLegalTab) => {
+    setLegalModalTab(target);
+    setLegalModalOpen(true);
+  };
 
   const graphicTimerRef = useRef<number | null>(null);
   const toastTimerRef = useRef<number | null>(null);
@@ -119,6 +138,7 @@ export default function App() {
       const local = loadLocalDb();
       localDbRef.current = local;
       setStandaloneMode(true);
+      setAuthUser(getActiveLocalUser());
       hydrateFromState(local);
     } finally {
       setLoading(false);
@@ -586,6 +606,82 @@ export default function App() {
     }
   };
 
+  const handleSignUp = async (payload: {
+    name: string;
+    email: string;
+    password: string;
+    clubName?: string;
+  }) => {
+    if (standaloneMode) {
+      const user = await localSignUp(payload);
+      setAuthUser(user);
+      showToast(`Welcome, ${user.name}!`);
+      return;
+    }
+    const res = await fetch('/api/auth/signup', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || 'Could not create account.');
+    setAuthToken(data.token);
+    setAuthUser(data.user);
+    showToast(`Welcome, ${data.user.name}!`);
+  };
+
+  const handleLogin = async (payload: { email: string; password: string }) => {
+    if (standaloneMode) {
+      const user = await localLogin(payload);
+      setAuthUser(user);
+      showToast(`Signed in as ${user.name}`);
+      return;
+    }
+    const res = await fetch('/api/auth/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || 'Invalid email or password.');
+    setAuthToken(data.token);
+    setAuthUser(data.user);
+    showToast(`Signed in as ${data.user.name}`);
+  };
+
+  const handleLogout = async () => {
+    if (standaloneMode) {
+      localLogout();
+    } else if (authToken) {
+      await fetch('/api/auth/logout', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${authToken}` },
+      }).catch(() => {});
+    }
+    setAuthToken(null);
+    setAuthUser(null);
+    showToast('Signed out');
+  };
+
+  const handleDeleteAccount = async () => {
+    if (!authUser) return;
+    if (standaloneMode) {
+      localDeleteAccount(authUser.id);
+    } else if (authToken) {
+      const res = await fetch('/api/auth/account', {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${authToken}` },
+      });
+      if (!res.ok) {
+        showToast('Could not delete account');
+        return;
+      }
+    }
+    setAuthToken(null);
+    setAuthUser(null);
+    showToast('Account deleted');
+  };
+
   const copyQuickShareLink = async () => {
     if (!activeMatch) return;
     const url = `${window.location.origin}/?live=${encodeURIComponent(activeMatch.id)}`;
@@ -607,11 +703,27 @@ export default function App() {
 
   return (
     <div className="min-h-screen bg-[#0A0D12] text-[#F4F6F9] flex flex-col">
-      {/* Compact Sticky Top Bar (1-row, clean 3-zone) */}
-      <header className="sticky top-0 z-30 h-14 bg-[#0A0D12]/92 backdrop-blur-md border-b border-white/10 px-4 sm:px-6 flex items-center justify-between gap-4">
-        <span className="font-display text-2xl font-bold tracking-tight text-white whitespace-nowrap shrink-0">
-          CricLive Studio
-        </span>
+      {/* Compact Sticky Top Bar (1-row, clean 3-zone, Breaking 24 Sports branding) */}
+      <header className="sticky top-0 z-30 h-15 bg-[#070B18]/95 backdrop-blur-md border-b border-white/10 px-3 sm:px-6 flex items-center justify-between gap-3">
+        <button
+          type="button"
+          onClick={() => setTab('score')}
+          className="flex items-center gap-2.5 shrink-0 cursor-pointer text-left"
+        >
+          <img
+            src="/assets/aistudio/Breaking24Sports_logo_9175c00e.png"
+            alt="Breaking 24 Sports"
+            className="w-10 h-10 rounded-xl object-cover border border-amber-400/35 shadow-md shrink-0"
+          />
+          <div className="leading-none">
+            <div className="font-display text-lg sm:text-xl font-bold tracking-tight text-white whitespace-nowrap">
+              BREAKING <span className="text-[#EF4444]">24</span>
+            </div>
+            <div className="text-[10px] font-bold tracking-[0.22em] text-[#F5B742] whitespace-nowrap mt-0.5">
+              SPORTS
+            </div>
+          </div>
+        </button>
 
         {/* Desktop top nav mirrors bottom mobile tabs */}
         <nav className="hidden md:flex items-center gap-6 text-sm font-medium text-[#94A3B8]">
@@ -622,7 +734,7 @@ export default function App() {
               onClick={() => setTab(key)}
               className={`whitespace-nowrap shrink-0 transition-colors cursor-pointer py-1 ${
                 tab === key
-                  ? 'text-white border-b-2 border-[#22C55E]'
+                  ? 'text-white border-b-2 border-[#F5B742]'
                   : 'hover:text-white border-b-2 border-transparent'
               }`}
             >
@@ -635,10 +747,35 @@ export default function App() {
           <PWAInstallButton />
           <button
             type="button"
-            onClick={copyQuickShareLink}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-[#16A34A] px-3 py-2 text-xs font-bold text-white hover:bg-[#15803D] transition-colors whitespace-nowrap shrink-0 cursor-pointer min-h-[38px]"
+            onClick={() => openLegalModal('account')}
+            className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-2 text-xs font-bold transition-colors whitespace-nowrap shrink-0 cursor-pointer min-h-[38px] ${
+              authUser
+                ? 'bg-[#14532D]/40 border-[#22C55E]/45 text-white hover:bg-[#14532D]/60'
+                : 'bg-[#121A2B] border-amber-400/30 text-[#FDE68A] hover:bg-[#19243A]'
+            }`}
           >
-            <Share2 className="w-3.5 h-3.5" />
+            {authUser ? (
+              <>
+                <span className="w-5 h-5 rounded-md bg-[#16A34A] text-[10px] font-bold flex items-center justify-center shrink-0">
+                  {authUser.name.slice(0, 1).toUpperCase()}
+                </span>
+                <span className="hidden sm:inline max-w-[90px] truncate">
+                  {authUser.name.split(' ')[0]}
+                </span>
+              </>
+            ) : (
+              <>
+                <UserCircle className="w-4 h-4 shrink-0" />
+                <span className="hidden sm:inline">Sign Up</span>
+              </>
+            )}
+          </button>
+          <button
+            type="button"
+            onClick={copyQuickShareLink}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-[#16A34A] px-2.5 sm:px-3 py-2 text-xs font-bold text-white hover:bg-[#15803D] transition-colors whitespace-nowrap shrink-0 cursor-pointer min-h-[38px]"
+          >
+            <Share2 className="w-3.5 h-3.5 shrink-0" />
             <span className="hidden sm:inline">Live Link</span>
           </button>
         </div>
@@ -777,7 +914,42 @@ export default function App() {
         <div className="lg:hidden mt-5">
           <AdSlotBanner variant="banner" />
         </div>
+
+        {/* Play Store Compliance Footer */}
+        <footer className="mt-6 pt-4 border-t border-white/8 flex flex-wrap items-center justify-between gap-3 text-[11px] text-[#64748B]">
+          <div className="flex items-center gap-2">
+            <img
+              src="/assets/aistudio/Breaking24Sports_logo_9175c00e.png"
+              alt="Breaking 24 Sports"
+              className="w-5 h-5 rounded object-cover"
+            />
+            <span>© 2026 Breaking 24 Sports · v1.3.0</span>
+          </div>
+          <div className="flex items-center gap-4">
+            <button type="button" onClick={() => openLegalModal('privacy')} className="hover:text-white cursor-pointer">
+              Privacy Policy
+            </button>
+            <button type="button" onClick={() => openLegalModal('terms')} className="hover:text-white cursor-pointer">
+              Terms &amp; Data
+            </button>
+            <button type="button" onClick={() => openLegalModal('about')} className="hover:text-white cursor-pointer">
+              About
+            </button>
+          </div>
+        </footer>
       </main>
+
+      <AccountLegalModal
+        open={legalModalOpen}
+        initialTab={legalModalTab}
+        onClose={() => setLegalModalOpen(false)}
+        user={authUser}
+        standaloneMode={standaloneMode}
+        onSignUp={handleSignUp}
+        onLogin={handleLogin}
+        onLogout={handleLogout}
+        onDeleteAccount={handleDeleteAccount}
+      />
 
       {/* Global TV-style graphic overlay when triggered on Score tab */}
       {tab !== 'camera' && activeGraphic && (

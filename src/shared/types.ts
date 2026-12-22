@@ -276,4 +276,13 @@ export interface AppBootstrapPayload {
   streamSessions: Record<string, StreamSession>;
 }
 
+export interface AuthUser {
+  id: string;
+  name: string;
+  email: string;
+  clubName?: string;
+  createdAt: string;
+}
+
 export type StudioTab = 'score' | 'camera' | 'stream' | 'highlights' | 'teams';
+

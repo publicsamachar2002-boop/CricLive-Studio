@@ -7,6 +7,7 @@ import { fileURLToPath } from 'url';
 import dotenv from 'dotenv';
 import { WebSocketServer, WebSocket } from 'ws';
 import type {
+  AuthUser,
   BallEvent,
   BroadcastGraphicEvent,
   ExtraType,
@@ -38,9 +39,10 @@ const __dirname = path.dirname(__filename);
 const PORT = Number(process.env.PORT) || 3000;
 const DATA_DIR = path.resolve(__dirname, 'data');
 const DB_FILE = path.resolve(DATA_DIR, 'criclive-store.json');
+const USERS_FILE = path.resolve(DATA_DIR, 'b24-users.json');
 
-// Security boundary check for persisted database file
-if (!DB_FILE.startsWith(DATA_DIR + path.sep)) {
+// Security boundary check for persisted database files
+if (!DB_FILE.startsWith(DATA_DIR + path.sep) || !USERS_FILE.startsWith(DATA_DIR + path.sep)) {
   throw new Error('Invalid database path');
 }
 
@@ -89,6 +91,95 @@ function saveDatabase(state: DatabaseState = db): void {
 }
 
 db = loadDatabase();
+
+// ---------------------------------------------------------------------------
+// Secure User Accounts (scrypt + per-user random salt, opaque Bearer tokens)
+// ---------------------------------------------------------------------------
+interface StoredServerUser extends AuthUser {
+  salt: string;
+  passwordHash: string;
+}
+
+const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+const sessions = new Map<string, { userId: string; expiresAt: number }>();
+
+function loadUsers(): StoredServerUser[] {
+  try {
+    if (fs.existsSync(USERS_FILE)) {
+      const parsed = JSON.parse(fs.readFileSync(USERS_FILE, 'utf8'));
+      if (Array.isArray(parsed)) return parsed as StoredServerUser[];
+    }
+  } catch (err) {
+    console.warn('Users store read warning:', (err as Error).message);
+  }
+  return [];
+}
+
+function saveUsers(users: StoredServerUser[]): void {
+  try {
+    if (!fs.existsSync(DATA_DIR)) {
+      fs.mkdirSync(DATA_DIR, { recursive: true });
+    }
+    const tmp = path.resolve(DATA_DIR, `b24-users-${crypto.randomBytes(4).toString('hex')}.tmp`);
+    fs.writeFileSync(tmp, JSON.stringify(users, null, 2), 'utf8');
+    fs.renameSync(tmp, USERS_FILE);
+  } catch (err) {
+    console.error('Failed to persist users:', (err as Error).message);
+  }
+}
+
+let serverUsers: StoredServerUser[] = loadUsers();
+
+function hashPasswordScrypt(password: string, saltHex: string): string {
+  return crypto.scryptSync(password, saltHex, 64).toString('hex');
+}
+
+function verifyPasswordScrypt(password: string, saltHex: string, storedHex: string): boolean {
+  const derived = crypto.scryptSync(password, saltHex, 64);
+  const stored = Buffer.from(storedHex, 'hex');
+  if (derived.length !== stored.length) return false;
+  return crypto.timingSafeEqual(derived, stored);
+}
+
+function toPublicUser(u: StoredServerUser): AuthUser {
+  return {
+    id: u.id,
+    name: u.name,
+    email: u.email,
+    clubName: u.clubName,
+    createdAt: u.createdAt,
+  };
+}
+
+function issueSessionToken(userId: string): string {
+  const token = crypto.randomBytes(32).toString('hex');
+  sessions.set(token, { userId, expiresAt: Date.now() + SESSION_TTL_MS });
+  return token;
+}
+
+function readBearerToken(req: express.Request): string | null {
+  const authHeader = req.headers.authorization;
+  if (!authHeader || !authHeader.startsWith('Bearer ')) return null;
+  const token = authHeader.slice(7).trim();
+  return token.length >= 32 ? token : null;
+}
+
+function getAuthenticatedUser(req: express.Request): { token: string; user: StoredServerUser } | null {
+  const token = readBearerToken(req);
+  if (!token) return null;
+  const sess = sessions.get(token);
+  if (!sess) return null;
+  if (sess.expiresAt < Date.now()) {
+    sessions.delete(token);
+    return null;
+  }
+  const user = serverUsers.find((u) => u.id === sess.userId);
+  if (!user) {
+    sessions.delete(token);
+    return null;
+  }
+  return { token, user };
+}
 
 // In-memory only map of active RTMP ingest config (NEVER write stream keys to disk
 // or broadcast them to viewers). In production, pass the target RTMP URL + key to an
@@ -979,6 +1070,95 @@ app.post('/api/stream/session', (req, res) => {
   res.json(session);
 });
 
+// ---- User Authentication (Sign Up, Login, Session, Account Deletion) ----
+app.post('/api/auth/signup', (req, res) => {
+  const name = sanitizeText(req.body?.name, 60);
+  const email = sanitizeText(req.body?.email, 120).toLowerCase();
+  const password = typeof req.body?.password === 'string' ? req.body.password : '';
+  const clubName = sanitizeText(req.body?.clubName, 80) || undefined;
+
+  if (name.length < 2) {
+    res.status(400).json({ error: 'Please enter your full name (min 2 characters).' });
+    return;
+  }
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    res.status(400).json({ error: 'Please enter a valid email address.' });
+    return;
+  }
+  if (password.length < 6 || password.length > 128) {
+    res.status(400).json({ error: 'Password must be between 6 and 128 characters.' });
+    return;
+  }
+  if (serverUsers.some((u) => u.email === email)) {
+    res.status(409).json({ error: 'An account with this email already exists.' });
+    return;
+  }
+
+  const salt = crypto.randomBytes(16).toString('hex');
+  const passwordHash = hashPasswordScrypt(password, salt);
+  const newUser: StoredServerUser = {
+    id: safeId('usr'),
+    name,
+    email,
+    clubName,
+    createdAt: new Date().toISOString(),
+    salt,
+    passwordHash,
+  };
+  serverUsers.push(newUser);
+  saveUsers(serverUsers);
+
+  const token = issueSessionToken(newUser.id);
+  res.status(201).json({ token, user: toPublicUser(newUser) });
+});
+
+app.post('/api/auth/login', (req, res) => {
+  const email = sanitizeText(req.body?.email, 120).toLowerCase();
+  const password = typeof req.body?.password === 'string' ? req.body.password : '';
+
+  if (!email || !password) {
+    res.status(400).json({ error: 'Email and password are required.' });
+    return;
+  }
+  const user = serverUsers.find((u) => u.email === email);
+  if (!user || !verifyPasswordScrypt(password, user.salt, user.passwordHash)) {
+    res.status(401).json({ error: 'Invalid email or password.' });
+    return;
+  }
+
+  const token = issueSessionToken(user.id);
+  res.json({ token, user: toPublicUser(user) });
+});
+
+app.get('/api/auth/me', (req, res) => {
+  const auth = getAuthenticatedUser(req);
+  if (!auth) {
+    res.status(401).json({ error: 'Not authenticated.' });
+    return;
+  }
+  res.json({ user: toPublicUser(auth.user) });
+});
+
+app.post('/api/auth/logout', (req, res) => {
+  const token = readBearerToken(req);
+  if (token) sessions.delete(token);
+  res.json({ ok: true });
+});
+
+app.delete('/api/auth/account', (req, res) => {
+  const auth = getAuthenticatedUser(req);
+  if (!auth) {
+    res.status(401).json({ error: 'Not authenticated.' });
+    return;
+  }
+  serverUsers = serverUsers.filter((u) => u.id !== auth.user.id);
+  saveUsers(serverUsers);
+  for (const [tok, sess] of sessions.entries()) {
+    if (sess.userId === auth.user.id) sessions.delete(tok);
+  }
+  res.json({ ok: true });
+});
+
 // ---------------------------------------------------------------------------
 // Frontend Hosting (Vite dev middleware in dev, dist/ static in prod)
 // ---------------------------------------------------------------------------
@@ -1004,11 +1184,11 @@ async function start() {
   }
 
   server.listen(PORT, '0.0.0.0', () => {
-    console.log(`CricLive Studio listening on http://localhost:${PORT}`);
+    console.log(`Breaking 24 Sports listening on http://localhost:${PORT}`);
   });
 }
 
 start().catch((err) => {
-  console.error('Failed to start CricLive Studio server:', err);
+  console.error('Failed to start Breaking 24 Sports server:', err);
   process.exit(1);
 });
