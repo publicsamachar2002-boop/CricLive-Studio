@@ -24,6 +24,17 @@ import type {
   WicketType,
 } from './shared/types.ts';
 import { computeInningsSummary } from './shared/scoringEngine.ts';
+import {
+  applyLocalAction,
+  applyLocalBall,
+  applyLocalCreateMatch,
+  applyLocalCreateTeam,
+  applyLocalStreamPatch,
+  applyLocalUndo,
+  loadLocalDb,
+  saveLocalDb,
+} from './shared/localFallback.ts';
+import type { DatabaseState } from './shared/seedData.ts';
 import { useMatchSocket } from './hooks/useMatchSocket.ts';
 import { OfflineIndicator, PWAInstallButton } from './components/PWAWidgets.tsx';
 import { BroadcastGraphicOverlay } from './components/BroadcastScorebug.tsx';
@@ -60,6 +71,8 @@ export default function App() {
   const [activeMatchId, setActiveMatchId] = useState<string | null>(null);
   const [activeGraphic, setActiveGraphic] = useState<BroadcastGraphicEvent | null>(null);
   const [toast, setToast] = useState<string | null>(null);
+  const [standaloneMode, setStandaloneMode] = useState(false);
+  const localDbRef = useRef<DatabaseState | null>(null);
 
   const graphicTimerRef = useRef<number | null>(null);
   const toastTimerRef = useRef<number | null>(null);
@@ -78,25 +91,38 @@ export default function App() {
     }, 3300);
   }, []);
 
+  const hydrateFromState = useCallback((data: DatabaseState) => {
+    setTeams(data.teams);
+    setMatches(data.matches);
+    setHighlights(data.highlights);
+    setStreamSessions(data.streamSessions);
+    setActiveMatchId((cur) =>
+      cur && data.matches.some((m) => m.id === cur) ? cur : data.matches[0]?.id ?? null
+    );
+  }, []);
+
   const fetchBootstrap = useCallback(async () => {
     try {
       setLoadError(null);
       const res = await fetch('/api/bootstrap');
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const contentType = res.headers.get('content-type') ?? '';
+      if (!res.ok || !contentType.includes('application/json')) {
+        throw new Error('Standalone APK environment');
+      }
       const data = (await res.json()) as AppBootstrapPayload;
-      setTeams(data.teams);
-      setMatches(data.matches);
-      setHighlights(data.highlights);
-      setStreamSessions(data.streamSessions);
-      setActiveMatchId((cur) =>
-        cur && data.matches.some((m) => m.id === cur) ? cur : data.matches[0]?.id ?? null
-      );
-    } catch (err) {
-      setLoadError(err instanceof Error ? err.message : 'Unable to reach studio backend.');
+      setStandaloneMode(false);
+      hydrateFromState(data);
+    } catch {
+      // Inside a standalone Android APK or offline environment without the Express server,
+      // seamlessly run against localStorage so every scoring & camera feature works immediately.
+      const local = loadLocalDb();
+      localDbRef.current = local;
+      setStandaloneMode(true);
+      hydrateFromState(local);
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [hydrateFromState]);
 
   useEffect(() => {
     if (!viewerMatchId) {
@@ -114,9 +140,9 @@ export default function App() {
     });
   }, []);
 
-  // Real WebSocket live sync for studio desk
+  // Real WebSocket live sync for studio desk (disabled in standalone offline APK mode)
   const { status: socketStatus } = useMatchSocket({
-    matchId: viewerMatchId ? null : activeMatchId,
+    matchId: viewerMatchId || standaloneMode ? null : activeMatchId,
     role: 'studio',
     onMatchState: upsertMatch,
     onGraphic: flashGraphic,
@@ -196,7 +222,13 @@ export default function App() {
     );
   }
 
-  // ---- API Mutation Handlers ----
+  const getLocalDb = (): DatabaseState => {
+    const db = localDbRef.current ?? loadLocalDb();
+    localDbRef.current = db;
+    return db;
+  };
+
+  // ---- API Mutation Handlers (auto-route to localStorage inside standalone APK) ----
   const handleRecordBall = async (payload: {
     runsOffBat: number;
     extras?: number;
@@ -210,6 +242,18 @@ export default function App() {
     if (!activeMatch) return;
     setBusy(true);
     try {
+      if (standaloneMode) {
+        const res = applyLocalBall(getLocalDb(), activeMatch.id, payload);
+        if (res) {
+          localDbRef.current = res.db;
+          upsertMatch(res.match);
+          if (res.graphic) flashGraphic(res.graphic);
+          if (res.autoHighlight) {
+            setHighlights((prev) => [res.autoHighlight!, ...prev]);
+          }
+        }
+        return;
+      }
       const res = await fetch(`/api/matches/${activeMatch.id}/ball`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -237,6 +281,16 @@ export default function App() {
     if (!activeMatch) return;
     setBusy(true);
     try {
+      if (standaloneMode) {
+        const res = applyLocalUndo(getLocalDb(), activeMatch.id);
+        if (res) {
+          localDbRef.current = res.db;
+          upsertMatch(res.match);
+          setHighlights((prev) => prev.filter((h) => h.ballId !== res.undoneBall.id));
+          showToast('Last ball undone');
+        }
+        return;
+      }
       const res = await fetch(`/api/matches/${activeMatch.id}/undo`, { method: 'POST' });
       if (res.ok) {
         const data = await res.json();
@@ -255,6 +309,15 @@ export default function App() {
     if (!activeMatch) return;
     setBusy(true);
     try {
+      if (standaloneMode) {
+        const res = applyLocalAction(getLocalDb(), activeMatch.id, action, data);
+        if (res) {
+          localDbRef.current = res.db;
+          upsertMatch(res.match);
+          if (res.graphic) flashGraphic(res.graphic);
+        }
+        return;
+      }
       const res = await fetch(`/api/matches/${activeMatch.id}/action`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -272,6 +335,19 @@ export default function App() {
 
   const handleEditBall = async (ballId: string, patch: Partial<BallEvent>) => {
     if (!activeMatch) return;
+    if (standaloneMode) {
+      const nextDb = structuredClone(getLocalDb()) as DatabaseState;
+      const m = nextDb.matches.find((x) => x.id === activeMatch.id);
+      const b = m?.balls.find((x) => x.id === ballId);
+      if (m && b) {
+        Object.assign(b, patch);
+        saveLocalDb(nextDb);
+        localDbRef.current = nextDb;
+        upsertMatch(m);
+        showToast('Delivery updated');
+      }
+      return;
+    }
     const res = await fetch(`/api/matches/${activeMatch.id}/ball/${ballId}`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
@@ -292,6 +368,29 @@ export default function App() {
     notes?: string;
   }) => {
     if (!activeMatch) return;
+    if (standaloneMode && summary) {
+      const nextDb = structuredClone(getLocalDb()) as DatabaseState;
+      const clip: HighlightClip = {
+        id: `hl-${Date.now().toString(36)}`,
+        matchId: activeMatch.id,
+        title: payload.title,
+        category: payload.category,
+        overLabel: `${summary.oversDisplay} ov`,
+        scoreLabel: `${summary.totalRuns}/${summary.wickets}`,
+        durationSec: payload.durationSec ?? 12,
+        trimStartSec: 0,
+        trimEndSec: payload.durationSec ?? 12,
+        thumbnailUrl: payload.thumbnailUrl ?? '/src/assets/images/cricket_ground_feed_1797914257809.jpg',
+        createdAt: new Date().toISOString(),
+        notes: payload.notes,
+      };
+      nextDb.highlights.unshift(clip);
+      saveLocalDb(nextDb);
+      localDbRef.current = nextDb;
+      setHighlights((prev) => [clip, ...prev]);
+      showToast('Highlight clip saved');
+      return;
+    }
     const res = await fetch(`/api/matches/${activeMatch.id}/highlights`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -306,6 +405,18 @@ export default function App() {
 
   const handleUpdateHighlight = async (id: string, patch: Partial<HighlightClip>) => {
     if (!activeMatch) return;
+    if (standaloneMode) {
+      const nextDb = structuredClone(getLocalDb()) as DatabaseState;
+      const clip = nextDb.highlights.find((h) => h.id === id);
+      if (clip) {
+        Object.assign(clip, patch);
+        saveLocalDb(nextDb);
+        localDbRef.current = nextDb;
+        setHighlights((prev) => prev.map((h) => (h.id === id ? { ...clip } : h)));
+        showToast('Highlight clip trimmed');
+      }
+      return;
+    }
     const res = await fetch(`/api/matches/${activeMatch.id}/highlights/${id}`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
@@ -320,6 +431,14 @@ export default function App() {
 
   const handleDeleteHighlight = async (id: string) => {
     if (!activeMatch) return;
+    if (standaloneMode) {
+      const nextDb = structuredClone(getLocalDb()) as DatabaseState;
+      nextDb.highlights = nextDb.highlights.filter((h) => h.id !== id);
+      saveLocalDb(nextDb);
+      localDbRef.current = nextDb;
+      setHighlights((prev) => prev.filter((h) => h.id !== id));
+      return;
+    }
     const res = await fetch(`/api/matches/${activeMatch.id}/highlights/${id}`, {
       method: 'DELETE',
     });
@@ -336,6 +455,14 @@ export default function App() {
     overlay?: Partial<StreamOverlaySettings>;
   }) => {
     if (!activeMatch) return;
+    if (standaloneMode) {
+      const res = applyLocalStreamPatch(getLocalDb(), activeMatch.id, patch);
+      localDbRef.current = res.db;
+      setStreamSessions((prev) => ({ ...prev, [activeMatch.id]: res.session }));
+      if (patch.isLive === true) showToast('Broadcast overlay is LIVE');
+      if (patch.isLive === false) showToast('Broadcast ended');
+      return;
+    }
     const res = await fetch('/api/stream/session', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -356,6 +483,13 @@ export default function App() {
     city?: string;
     players: Array<Omit<Player, 'id'>>;
   }) => {
+    if (standaloneMode) {
+      const res = applyLocalCreateTeam(getLocalDb(), payload);
+      localDbRef.current = res.db;
+      setTeams((prev) => [res.team, ...prev]);
+      showToast(`Created ${res.team.name}`);
+      return;
+    }
     const res = await fetch('/api/teams', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -369,6 +503,17 @@ export default function App() {
   };
 
   const handleUpdateTeam = async (teamId: string, patch: Partial<Team>) => {
+    if (standaloneMode) {
+      const nextDb = structuredClone(getLocalDb()) as DatabaseState;
+      const t = nextDb.teams.find((x) => x.id === teamId);
+      if (t) {
+        Object.assign(t, patch);
+        saveLocalDb(nextDb);
+        localDbRef.current = nextDb;
+        setTeams((prev) => prev.map((x) => (x.id === teamId ? { ...t } : x)));
+      }
+      return;
+    }
     const res = await fetch(`/api/teams/${teamId}`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
@@ -391,6 +536,15 @@ export default function App() {
     tossWinnerId: string;
     tossDecision: 'bat' | 'bowl';
   }) => {
+    if (standaloneMode) {
+      const res = applyLocalCreateMatch(getLocalDb(), payload);
+      localDbRef.current = res.db;
+      setMatches((prev) => [res.match, ...prev]);
+      setActiveMatchId(res.match.id);
+      setTab('score');
+      showToast(`Match started: ${res.match.title}`);
+      return;
+    }
     const res = await fetch('/api/matches', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -406,6 +560,20 @@ export default function App() {
   };
 
   const handleDeleteMatch = async (matchId: string) => {
+    if (standaloneMode) {
+      const nextDb = structuredClone(getLocalDb()) as DatabaseState;
+      nextDb.matches = nextDb.matches.filter((m) => m.id !== matchId);
+      nextDb.highlights = nextDb.highlights.filter((h) => h.matchId !== matchId);
+      saveLocalDb(nextDb);
+      localDbRef.current = nextDb;
+      setMatches((prev) => {
+        const next = prev.filter((m) => m.id !== matchId);
+        if (activeMatchId === matchId) setActiveMatchId(next[0]?.id ?? null);
+        return next;
+      });
+      setHighlights((prev) => prev.filter((h) => h.matchId !== matchId));
+      return;
+    }
     const res = await fetch(`/api/matches/${matchId}`, { method: 'DELETE' });
     if (res.ok) {
       setMatches((prev) => {

@@ -1,52 +1,88 @@
-Act as an expert full-stack developer and cricket broadcast engineer. Build a complete, production-ready mobile-first web app called "CricLive Studio" that combines ball-by-ball cricket scoring, live camera streaming, a single interface. The app should be designed for local/grassroots cricket where a single user can score the match and stream it live without external editing software.
+name: Build Android APK
 
-### 1. CORE PURPOSE
-Create an all-in-one cricket broadcasting app where the user can:
-- Score every ball (runs, wickets, extras, overs) in real time.
-- Use the phone's camera to capture live video of the match.
-- Overlay the live scorecard on the video feed automatically.
-- Stream the combined video + scorecard to YouTube/Facebook/RTMP (or a shareable live link).
-- Record, replay, and create highlights with minimal manual editing.
+on:
+  push:
+    branches:
+      - main
+      - master
+  workflow_dispatch:
 
-### 2. SCORING ENGINE (A to Z Cricket)
-- Ball-by-ball scoring: runs (0–6), wickets (bowled, caught, LBW, run out, stumped, hit wicket), wides, no-balls, byes, leg byes.
-- Automatic over tracking, innings management, target calculation, run rate, required run rate.
-- Team management: create teams, add players (name, role, photo), select opening batters and bowlers.
-- Undo last ball, swap strike, change bowler, edit previous balls.
-- Full scorecard: batting figures (runs, balls, 4s, 6s, SR), bowling figures (overs, maidens, runs, wickets, economy), fall of wickets, partnerships.
-- Player statistics: career runs, wickets, averages, highest score, best bowling.
-- Support match formats: T20, ODI, Test (limited), and custom overs/innings.
+permissions:
+  contents: read
 
-### 3. LIVE CAMERA & STREAMING
-- Request camera permission and show a live video preview inside the app.
-- Use the device camera (front/back switch) for video capture.
-- Allow audio capture from the microphone.
-- Overlay the live scorecard (score, overs, batters, bowler, run rate) on top of the video feed in real time.
-- Stream the composite video + overlay to an RTMP endpoint (e.g., YouTube Live) or generate a shareable live link.
-- Include a "Go Live" button with connection status indicator.
+jobs:
+  build-apk:
+    name: Build CricLive Studio APK
+    runs-on: ubuntu-latest
 
-### 4. BROADCAST GRAPHICS & EDITING (Minimal Manual Work)
-- Auto-generate TV-style graphics: FOUR, SIX, WICKET, FIFTY, CENTURY animations.
-- Show batsman/bowler introduction cards automatically when a new player comes in.
-- Display partnership, boundary tally, run-rate graphs, and innings comparison.
-- Provide a simple "Highlight" button that marks a moment (e.g., wicket/six) and creates a clip automatically.
-- Allow basic trimming of recorded video without leaving the app.
-- Include a "Replay" feature for the last ball/wicket using recorded buffer.
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
 
-### 5. TECHNICAL REQUIREMENTS
-- Frontend: React (Next.js or Vite) with Tailwind CSS.
-- Use the browser's `navigator.mediaDevices.getUserMedia` for camera/microphone access.
-- Use WebRTC or WebSocket for live streaming; integrate with Google AI Studio Live API if needed for real-time video understanding.
-- Backend: Node.js/Express with a simple database (e.g., SQLite or Firebase) for teams, matches, and scorecards.
-- Include a "Live Score Link" that viewers can open to see the real-time scorecard (WebSocket or polling).
-- Make the UI mobile-responsive with large touch targets for quick scoring on the field.
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
 
-### 6. UI/UX
-- Single-screen scoring dashboard with big buttons for runs/wickets.
-- Camera preview occupies the main area; scorecard overlay at the bottom (broadcast style).
-- Bottom navigation: Score | Camera | Stream | Highlights | Teams.
-- Dark theme optimized for outdoor visibility.
-- Simple onboarding: "Create Match" → "Set Teams" → "Start Camera" → "Go Live".
+      - name: Setup Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
 
-### 7. OUTPUT
-Generate the complete React + Tailwind frontend code, backend API routes, and integration logic. Include comments explaining where to plug in RTMP keys and camera permissions. The app should work as a PWA (Progressive Web App) so it can be installed on a phone.
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install dependencies
+        run: npm install --no-audit --no-fund --legacy-peer-deps
+
+      - name: Build web app (dist/)
+        run: npm run build
+
+      - name: Initialize & sync Capacitor Android project
+        run: |
+          if [ ! -d "android" ]; then
+            npx cap add android
+          fi
+          npx cap sync android
+
+      - name: Add camera, microphone & internet permissions
+        run: |
+          node --input-type=commonjs -e '
+          const fs = require("fs");
+          const manifestPath = "android/app/src/main/AndroidManifest.xml";
+          if (!fs.existsSync(manifestPath)) process.exit(0);
+          let xml = fs.readFileSync(manifestPath, "utf8");
+          const perms = [
+            "android.permission.INTERNET",
+            "android.permission.CAMERA",
+            "android.permission.RECORD_AUDIO",
+            "android.permission.MODIFY_AUDIO_SETTINGS",
+            "android.permission.ACCESS_NETWORK_STATE"
+          ];
+          const missing = perms
+            .filter(p => !xml.includes(p))
+            .map(p => `    <uses-permission android:name="${p}" />`)
+            .join("\n");
+          if (missing) {
+            xml = xml.replace("</manifest>", `${missing}\n</manifest>`);
+            fs.writeFileSync(manifestPath, xml, "utf8");
+            console.log("Injected Android permissions:\n" + missing);
+          }
+          '
+
+      - name: Build debug APK with Gradle
+        working-directory: android
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug --no-daemon
+
+      - name: Verify APK output
+        run: ls -lh android/app/build/outputs/apk/debug/app-debug.apk
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: CricLiveStudio-debug-apk
+          path: android/app/build/outputs/apk/debug/app-debug.apk
+          retention-days: 30
