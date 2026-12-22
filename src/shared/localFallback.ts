@@ -79,7 +79,7 @@ export function applyLocalBall(
   const tMap = Object.fromEntries(nextDb.teams.map((t) => [t.id, t]));
   const prevSummary = computeInningsSummary(match, match.currentInningsIndex, tMap);
   const extraType = payload.extraType;
-  const runsOffBat = Math.max(0, Math.min(7, payload.runsOffBat || 0));
+  const runsOffBat = Math.max(0, Math.min(10, payload.runsOffBat || 0));
   const extras = extraType ? Math.max(1, payload.extras || 1) : 0;
   const isLegalDelivery = extraType !== 'WD' && extraType !== 'NB';
   const isWicket = Boolean(payload.isWicket);

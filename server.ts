@@ -474,7 +474,7 @@ app.post('/api/matches/:id/ball', (req, res) => {
   const extraType: ExtraType | undefined = allowedExtras.includes(req.body?.extraType)
     ? req.body.extraType
     : undefined;
-  const runsOffBat = Math.max(0, Math.min(7, Math.floor(Number(req.body?.runsOffBat) || 0)));
+  const runsOffBat = Math.max(0, Math.min(10, Math.floor(Number(req.body?.runsOffBat) || 0)));
   const extras = extraType ? Math.max(1, Math.min(6, Math.floor(Number(req.body?.extras) || 1))) : 0;
   const isLegalDelivery = extraType !== 'WD' && extraType !== 'NB';
 
@@ -662,7 +662,7 @@ app.put('/api/matches/:id/ball/:ballId', (req, res) => {
 
   const allowedExtras: ExtraType[] = ['WD', 'NB', 'B', 'LB'];
   if (req.body?.runsOffBat !== undefined) {
-    ball.runsOffBat = Math.max(0, Math.min(7, Math.floor(Number(req.body.runsOffBat) || 0)));
+    ball.runsOffBat = Math.max(0, Math.min(10, Math.floor(Number(req.body.runsOffBat) || 0)));
   }
   if (req.body?.extraType === null || req.body?.extraType === '') {
     ball.extraType = undefined;

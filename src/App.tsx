@@ -44,6 +44,7 @@ import { StreamControlView } from './components/StreamControlView.tsx';
 import { HighlightsView } from './components/HighlightsView.tsx';
 import { TeamsView } from './components/TeamsView.tsx';
 import { LiveViewerPage } from './components/LiveViewerPage.tsx';
+import { AdSlotBanner } from './components/AdSlotBanner.tsx';
 
 const DEFAULT_OVERLAY: StreamOverlaySettings = {
   showScorebug: true,
@@ -643,8 +644,10 @@ export default function App() {
         </div>
       </header>
 
-      {/* Main Studio Content */}
-      <main className="flex-1 w-full max-w-6xl mx-auto px-3 sm:px-6 pt-4 pb-24 md:pb-8">
+      {/* Main Studio Content + Side Ad Slot (Desktop rail / Mobile bottom strip) */}
+      <main className="flex-1 w-full max-w-7xl mx-auto px-3 sm:px-6 pt-4 pb-24 md:pb-8">
+        <div className="flex flex-col lg:flex-row lg:items-start gap-5">
+          <div className="flex-1 min-w-0">
         {loading ? (
           <div className="py-20 text-center text-sm text-[#8E9AAF]">Loading studio workspace...</div>
         ) : loadError ? (
@@ -702,9 +705,12 @@ export default function App() {
                 teamsById={teamsById}
                 streamSession={activeStreamSession}
                 activeGraphic={activeGraphic}
-                onQuickBall={(runsOffBat, extraType) =>
-                  handleRecordBall({ runsOffBat, extraType, extras: extraType ? 1 : 0 })
-                }
+                busy={busy}
+                onRecordBall={handleRecordBall}
+                onUndo={handleUndo}
+                onAction={handleAction}
+                onEditBall={handleEditBall}
+                onTriggerGraphic={(g) => handleAction('trigger_graphic', { graphic: g })}
                 onMarkHighlight={(thumb, dur) =>
                   handleCreateHighlight({
                     title: `Camera Clip · ${summary.totalRuns}/${summary.wickets} (${summary.oversDisplay} ov)`,
@@ -759,6 +765,18 @@ export default function App() {
             )}
           </>
         )}
+          </div>
+
+          {/* Dedicated Desktop Side Ad Slot (AdSense / AdMob ready) */}
+          <div className="hidden lg:block w-[260px] shrink-0 sticky top-[72px]">
+            <AdSlotBanner variant="sidebar" />
+          </div>
+        </div>
+
+        {/* Dedicated Mobile Banner Ad Slot (sits cleanly below controls, never overlaps keypad or camera) */}
+        <div className="lg:hidden mt-5">
+          <AdSlotBanner variant="banner" />
+        </div>
       </main>
 
       {/* Global TV-style graphic overlay when triggered on Score tab */}

@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build-apk:
@@ -18,6 +18,18 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+
+      - name: Read app version from package.json
+        id: meta
+        run: |
+          APP_VERSION=$(node -p "require('./package.json').version || '1.0.0'")
+          BUILD_NUM="${{ github.run_number }}"
+          APK_NAME="CricLiveStudio-v${APP_VERSION}-build${BUILD_NUM}.apk"
+          echo "version=${APP_VERSION}" >> "$GITHUB_OUTPUT"
+          echo "build_num=${BUILD_NUM}" >> "$GITHUB_OUTPUT"
+          echo "apk_name=${APK_NAME}" >> "$GITHUB_OUTPUT"
+          echo "tag=v${APP_VERSION}-b${BUILD_NUM}" >> "$GITHUB_OUTPUT"
+          echo "Building CricLive Studio v${APP_VERSION} (build ${BUILD_NUM}) -> ${APK_NAME}"
 
       - name: Setup Node.js 24
         uses: actions/setup-node@v4
@@ -30,7 +42,7 @@ jobs:
           distribution: 'temurin'
           java-version: '21'
 
-      - name: Verify pre-installed Android SDK & install API level if needed
+      - name: Verify pre-installed Android SDK & accept licenses
         run: |
           SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
           echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
@@ -58,33 +70,46 @@ jobs:
           fi
           npx cap sync android
 
-      - name: Ensure Android camera, microphone & internet permissions
+      - name: Sync Android versionCode, versionName & required permissions
+        env:
+          APP_VERSION: ${{ steps.meta.outputs.version }}
+          BUILD_NUM: ${{ steps.meta.outputs.build_num }}
         run: |
           node --input-type=commonjs -e '
           const fs = require("fs");
-          const manifestPath = "android/app/src/main/AndroidManifest.xml";
-          if (!fs.existsSync(manifestPath)) {
-            console.log("AndroidManifest.xml not found, skipping.");
-            process.exit(0);
+
+          const gradlePath = "android/app/build.gradle";
+          if (fs.existsSync(gradlePath)) {
+            let gradle = fs.readFileSync(gradlePath, "utf8");
+            const ver = process.env.APP_VERSION || "1.0.0";
+            const code = Math.max(1, parseInt(process.env.BUILD_NUM || "1", 10));
+            gradle = gradle.replace(/versionCode\s+\d+/, `versionCode ${code}`);
+            gradle = gradle.replace(/versionName\s+"[^"]*"/, `versionName "${ver}"`);
+            fs.writeFileSync(gradlePath, gradle, "utf8");
+            console.log(`Synced build.gradle -> versionName="${ver}", versionCode=${code}`);
           }
-          let xml = fs.readFileSync(manifestPath, "utf8");
-          const perms = [
-            "android.permission.INTERNET",
-            "android.permission.CAMERA",
-            "android.permission.RECORD_AUDIO",
-            "android.permission.MODIFY_AUDIO_SETTINGS",
-            "android.permission.ACCESS_NETWORK_STATE"
-          ];
-          const missing = perms
-            .filter(p => !xml.includes(p))
-            .map(p => `    <uses-permission android:name="${p}" />`)
-            .join("\n");
-          if (missing) {
-            xml = xml.replace("</manifest>", `${missing}\n</manifest>`);
-            fs.writeFileSync(manifestPath, xml, "utf8");
-            console.log("Injected Android permissions:\n" + missing);
-          } else {
-            console.log("All required Android permissions already present.");
+
+          const manifestPath = "android/app/src/main/AndroidManifest.xml";
+          if (fs.existsSync(manifestPath)) {
+            let xml = fs.readFileSync(manifestPath, "utf8");
+            const perms = [
+              "android.permission.INTERNET",
+              "android.permission.CAMERA",
+              "android.permission.RECORD_AUDIO",
+              "android.permission.MODIFY_AUDIO_SETTINGS",
+              "android.permission.ACCESS_NETWORK_STATE"
+            ];
+            const missing = perms
+              .filter(p => !xml.includes(p))
+              .map(p => `    <uses-permission android:name="${p}" />`)
+              .join("\n");
+            if (missing) {
+              xml = xml.replace("</manifest>", `${missing}\n</manifest>`);
+              fs.writeFileSync(manifestPath, xml, "utf8");
+              console.log("Injected Android permissions:\n" + missing);
+            } else {
+              console.log("All required Android permissions already present.");
+            }
           }
           '
 
@@ -95,12 +120,33 @@ jobs:
           chmod +x gradlew
           ./gradlew assembleDebug --no-daemon --stacktrace
 
-      - name: Verify APK output
-        run: ls -lh android/app/build/outputs/apk/debug/app-debug.apk
+      - name: Package versioned APK files
+        run: |
+          mkdir -p dist-apk
+          cp android/app/build/outputs/apk/debug/app-debug.apk "dist-apk/${{ steps.meta.outputs.apk_name }}"
+          cp android/app/build/outputs/apk/debug/app-debug.apk "dist-apk/CricLiveStudio-latest.apk"
+          ls -lh dist-apk/
 
-      - name: Upload APK artifact
+      - name: Upload versioned APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: CricLiveStudio-debug-apk
-          path: android/app/build/outputs/apk/debug/app-debug.apk
+          name: CricLiveStudio-v${{ steps.meta.outputs.version }}-build${{ steps.meta.outputs.build_num }}-apk
+          path: dist-apk/${{ steps.meta.outputs.apk_name }}
           retention-days: 30
+
+      - name: Publish GitHub Release with direct APK download
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: CricLive Studio v${{ steps.meta.outputs.version }} (Build #${{ steps.meta.outputs.build_num }})
+          body: |
+            Direct Android APK download for **CricLive Studio v${{ steps.meta.outputs.version }}** (Build #${{ steps.meta.outputs.build_num }}).
+
+            - Tap `${{ steps.meta.outputs.apk_name }}` below to download directly on your phone (no ZIP extraction needed).
+            - Includes live camera optical + digital zoom (1×–5×, pinch & slider), bilingual Hindi/English scoring console (0–10 + LBW), instant replay, and AdSense/AdMob slot.
+          files: |
+            dist-apk/${{ steps.meta.outputs.apk_name }}
+            dist-apk/CricLiveStudio-latest.apk
+          make_latest: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
