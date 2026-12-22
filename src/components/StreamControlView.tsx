@@ -8,7 +8,9 @@ import {
   Send,
   Sliders,
   Tv,
+  Youtube,
 } from 'lucide-react';
+import { parseYouTubeUrl } from '../shared/youtube.ts';
 import type {
   BroadcastGraphicEvent,
   InningsSummary,
@@ -26,11 +28,18 @@ interface StreamControlViewProps {
   teamsById: Record<string, Team>;
   streamSession: StreamSession;
   socketStatus: SocketConnectionState;
+  rtmpUrl: string;
+  streamKey: string;
+  onChangeRtmpUrl: (url: string) => void;
+  onChangeStreamKey: (key: string) => void;
   onUpdateSession: (patch: {
     isLive?: boolean;
     platform?: StreamSession['platform'];
     destinationLabel?: string;
     hasStreamKey?: boolean;
+    youtubeUrl?: string;
+    rtmpStatus?: StreamSession['rtmpStatus'];
+    rtmpError?: string;
     overlay?: Partial<StreamOverlaySettings>;
   }) => Promise<void>;
   onTriggerGraphic: (graphic: Omit<BroadcastGraphicEvent, 'id' | 'timestamp'>) => Promise<void>;
@@ -50,23 +59,30 @@ export const StreamControlView: React.FC<StreamControlViewProps> = ({
   teamsById,
   streamSession,
   socketStatus,
+  rtmpUrl,
+  streamKey,
+  onChangeRtmpUrl,
+  onChangeStreamKey,
   onUpdateSession,
   onTriggerGraphic,
   onOpenViewer,
   onNavigateTab,
 }) => {
-  const [rtmpUrl, setRtmpUrl] = useState(RTMP_PRESETS.youtube.url);
-  // Keep RTMP stream keys strictly in React memory — never persist to localStorage or server DB
-  const [streamKey, setStreamKey] = useState('');
   const [copied, setCopied] = useState(false);
   const [elapsedSec, setElapsedSec] = useState(0);
   const [destLabel, setDestLabel] = useState(streamSession.destinationLabel);
+  const [ytInput, setYtInput] = useState(streamSession.youtubeUrl ?? '');
+  const [ytFeedback, setYtFeedback] = useState<{ ok: boolean; text: string } | null>(null);
   const [customHeadline, setCustomHeadline] = useState('');
   const [customSubline, setCustomSubline] = useState('');
 
   useEffect(() => {
     setDestLabel(streamSession.destinationLabel);
   }, [streamSession.destinationLabel]);
+
+  useEffect(() => {
+    setYtInput(streamSession.youtubeUrl ?? '');
+  }, [streamSession.youtubeUrl]);
 
   useEffect(() => {
     if (!streamSession.isLive || !streamSession.startedAt) {
@@ -244,7 +260,7 @@ export const StreamControlView: React.FC<StreamControlViewProps> = ({
                 key={key}
                 type="button"
                 onClick={() => {
-                  if (key !== 'link') setRtmpUrl(RTMP_PRESETS[key].url);
+                  if (key !== 'link') onChangeRtmpUrl(RTMP_PRESETS[key].url);
                   onUpdateSession({
                     platform: key,
                     destinationLabel: key === 'link' ? 'Live Score Link' : RTMP_PRESETS[key].label,
@@ -284,27 +300,87 @@ export const StreamControlView: React.FC<StreamControlViewProps> = ({
             </div>
           </label>
 
+          <div className="block text-[11px] font-semibold text-[#8E9AAF] space-y-1">
+            <span className="inline-flex items-center gap-1.5 text-[#FCA5A5]">
+              <Youtube className="w-3.5 h-3.5 text-[#EF4444]" />
+              <span>YouTube Live / Channel Link (Viewers watch here)</span>
+            </span>
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                const trimmed = ytInput.trim();
+                if (!trimmed) {
+                  await onUpdateSession({ youtubeUrl: '' });
+                  setYtFeedback({ ok: true, text: 'YouTube link cleared.' });
+                  return;
+                }
+                const parsed = parseYouTubeUrl(trimmed);
+                if (!parsed) {
+                  setYtFeedback({
+                    ok: false,
+                    text: 'Please paste a valid YouTube link (e.g. youtube.com/live/... or youtube.com/@Channel).',
+                  });
+                  return;
+                }
+                await onUpdateSession({
+                  youtubeUrl: parsed.cleanUrl,
+                  platform: 'youtube',
+                  destinationLabel: 'YouTube Live',
+                  hasStreamKey: Boolean(streamKey.trim()),
+                });
+                setYtFeedback({ ok: true, text: 'YouTube link connected! Spectators can watch right inside your Live Score Link.' });
+              }}
+              className="flex items-center gap-2"
+            >
+              <input
+                type="url"
+                value={ytInput}
+                onChange={(e) => setYtInput(e.target.value)}
+                placeholder="https://youtube.com/live/... or @Channel"
+                className="flex-1 rounded-xl bg-[#0A0D12] border border-[#EF4444]/35 px-3 py-2 text-sm text-white placeholder-[#64748B]"
+              />
+              <button
+                type="submit"
+                className="px-3.5 py-2 rounded-xl bg-[#DC2626] hover:bg-[#B91C1C] text-xs font-bold text-white cursor-pointer min-h-[40px] shrink-0"
+              >
+                Connect
+              </button>
+            </form>
+            {ytFeedback && (
+              <div className={`text-[11px] font-medium pt-0.5 ${ytFeedback.ok ? 'text-[#4ADE80]' : 'text-[#FCA5A5]'}`}>
+                {ytFeedback.text}
+              </div>
+            )}
+          </div>
+
           {streamSession.platform !== 'link' && (
             <div className="space-y-2.5 pt-1">
               <input
                 type="text"
                 value={rtmpUrl}
-                onChange={(e) => setRtmpUrl(e.target.value)}
+                onChange={(e) => onChangeRtmpUrl(e.target.value)}
                 placeholder="rtmps://a.rtmp.youtube.com/live2"
                 className="w-full rounded-xl bg-[#0A0D12] border border-white/10 px-3 py-2.5 text-xs font-mono text-white"
               />
               <input
                 type="password"
                 value={streamKey}
-                onChange={(e) => setStreamKey(e.target.value)}
-                placeholder="Paste RTMP Stream Key (never saved to disk)"
-                className="w-full rounded-xl bg-[#0A0D12] border border-white/10 px-3 py-2.5 text-xs font-mono text-white"
+                onChange={(e) => onChangeStreamKey(e.target.value)}
+                placeholder="Paste YouTube Stream Key (stays in memory only)"
+                className="w-full rounded-xl bg-[#0A0D12] border border-amber-400/35 px-3 py-2.5 text-xs font-mono text-white"
               />
-              <p className="text-[11px] text-[#64748B] leading-relaxed">
-                For full 1080p server relay, set <code className="text-[#94A3B8]">RTMP_INGEST_URL</code> and{' '}
-                <code className="text-[#94A3B8]">RTMP_STREAM_KEY</code> in server environment variables and pipe{' '}
-                <code className="text-[#94A3B8]">MediaRecorder</code> chunks into FFmpeg in <code className="text-[#94A3B8]">/server.ts</code>.
-              </p>
+              <div className="flex items-center justify-between gap-2">
+                <p className="text-[11px] text-[#8E9AAF] leading-relaxed">
+                  Paste your YouTube Studio Stream Key here, then tap <strong>Start Camera Broadcast</strong> to push live video + scorecard directly to YouTube.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => onNavigateTab('camera')}
+                  className="px-3 py-2 rounded-xl bg-[#DC2626] text-white text-[11px] font-bold whitespace-nowrap cursor-pointer shrink-0"
+                >
+                  Open Camera Live →
+                </button>
+              </div>
             </div>
           )}
         </div>

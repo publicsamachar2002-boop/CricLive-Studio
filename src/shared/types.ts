@@ -123,6 +123,9 @@ export interface StreamSession {
   platform: 'link' | 'youtube' | 'facebook' | 'rtmp';
   destinationLabel: string;
   rtmpConfigured: boolean;
+  youtubeUrl?: string;
+  rtmpStatus?: 'idle' | 'connecting' | 'live' | 'error';
+  rtmpError?: string;
   startedAt?: string;
   viewerCount: number;
   overlay: StreamOverlaySettings;

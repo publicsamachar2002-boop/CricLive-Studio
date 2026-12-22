@@ -55,6 +55,7 @@ import { TeamsView } from './components/TeamsView.tsx';
 import { LiveViewerPage } from './components/LiveViewerPage.tsx';
 import { AdSlotBanner } from './components/AdSlotBanner.tsx';
 import { AccountLegalModal, type AccountLegalTab } from './components/AccountLegalModal.tsx';
+import { DEFAULT_YOUTUBE_RTMP_URL } from './shared/youtube.ts';
 
 const DEFAULT_OVERLAY: StreamOverlaySettings = {
   showScorebug: true,
@@ -87,6 +88,9 @@ export default function App() {
   const [legalModalTab, setLegalModalTab] = useState<AccountLegalTab>('account');
   const [authUser, setAuthUser] = useState<AuthUser | null>(null);
   const [authToken, setAuthToken] = useState<string | null>(null);
+  // Kept strictly in memory — NEVER saved to localStorage or server JSON DB
+  const [rtmpUrl, setRtmpUrl] = useState<string>(DEFAULT_YOUTUBE_RTMP_URL);
+  const [streamKey, setStreamKey] = useState<string>('');
   const localDbRef = useRef<DatabaseState | null>(null);
 
   const openLegalModal = (target: AccountLegalTab) => {
@@ -165,6 +169,10 @@ export default function App() {
   const { status: socketStatus } = useMatchSocket({
     matchId: viewerMatchId || standaloneMode ? null : activeMatchId,
     role: 'studio',
+    onInitPayload: (payload) => {
+      setTeams(payload.teams);
+      upsertMatch(payload.match);
+    },
     onMatchState: upsertMatch,
     onGraphic: flashGraphic,
     onStreamStatus: (session) =>
@@ -473,6 +481,9 @@ export default function App() {
     platform?: StreamSession['platform'];
     destinationLabel?: string;
     hasStreamKey?: boolean;
+    youtubeUrl?: string;
+    rtmpStatus?: StreamSession['rtmpStatus'];
+    rtmpError?: string;
     overlay?: Partial<StreamOverlaySettings>;
   }) => {
     if (!activeMatch) return;
@@ -544,6 +555,60 @@ export default function App() {
       const updated = (await res.json()) as Team;
       setTeams((prev) => prev.map((t) => (t.id === teamId ? updated : t)));
     }
+  };
+
+  // Rename an existing player or add a new player on the fly from Score / Camera / Wicket modals
+  const handleSavePlayer = async (
+    teamId: string,
+    payload: { playerId?: string; name: string; role?: Player['role'] }
+  ): Promise<Player | null> => {
+    const cleanName = payload.name.trim().slice(0, 40);
+    if (!cleanName) return null;
+    const team = teams.find((t) => t.id === teamId);
+    if (!team) return null;
+
+    let savedPlayer: Player;
+    let nextPlayers: Player[];
+    if (payload.playerId) {
+      const existing = team.players.find((p) => p.id === payload.playerId);
+      if (!existing) return null;
+      savedPlayer = { ...existing, name: cleanName, role: payload.role ?? existing.role };
+      nextPlayers = team.players.map((p) => (p.id === payload.playerId ? savedPlayer : p));
+    } else {
+      savedPlayer = {
+        id: `p-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+        name: cleanName,
+        role: payload.role ?? 'All-Rounder',
+        jerseyNumber: team.players.length + 1,
+      };
+      nextPlayers = [...team.players, savedPlayer];
+    }
+
+    if (standaloneMode) {
+      const nextDb = structuredClone(getLocalDb()) as DatabaseState;
+      const t = nextDb.teams.find((x) => x.id === teamId);
+      if (t) {
+        t.players = nextPlayers;
+        saveLocalDb(nextDb);
+        localDbRef.current = nextDb;
+        setTeams((prev) => prev.map((x) => (x.id === teamId ? { ...t } : x)));
+      }
+      showToast(payload.playerId ? `Updated: ${cleanName}` : `Added: ${cleanName}`);
+      return savedPlayer;
+    }
+
+    const res = await fetch(`/api/teams/${teamId}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ players: nextPlayers }),
+    });
+    if (res.ok) {
+      const updated = (await res.json()) as Team;
+      setTeams((prev) => prev.map((t) => (t.id === teamId ? updated : t)));
+      showToast(payload.playerId ? `Updated: ${cleanName}` : `Added: ${cleanName}`);
+      return updated.players.find((p) => p.id === savedPlayer.id) ?? savedPlayer;
+    }
+    return null;
   };
 
   const handleCreateMatch = async (payload: {
@@ -823,6 +888,7 @@ export default function App() {
                 onUndo={handleUndo}
                 onAction={handleAction}
                 onEditBall={handleEditBall}
+                onSavePlayer={handleSavePlayer}
                 onMarkHighlight={() =>
                   handleCreateHighlight({
                     title: `Highlight · ${summary.totalRuns}/${summary.wickets} (${summary.oversDisplay} ov)`,
@@ -843,10 +909,17 @@ export default function App() {
                 streamSession={activeStreamSession}
                 activeGraphic={activeGraphic}
                 busy={busy}
+                standaloneMode={standaloneMode}
+                rtmpUrl={rtmpUrl}
+                streamKey={streamKey}
+                onChangeRtmpUrl={setRtmpUrl}
+                onChangeStreamKey={setStreamKey}
+                onUpdateSession={handleUpdateStreamSession}
                 onRecordBall={handleRecordBall}
                 onUndo={handleUndo}
                 onAction={handleAction}
                 onEditBall={handleEditBall}
+                onSavePlayer={handleSavePlayer}
                 onTriggerGraphic={(g) => handleAction('trigger_graphic', { graphic: g })}
                 onMarkHighlight={(thumb, dur) =>
                   handleCreateHighlight({
@@ -869,6 +942,10 @@ export default function App() {
                 teamsById={teamsById}
                 streamSession={activeStreamSession}
                 socketStatus={socketStatus}
+                rtmpUrl={rtmpUrl}
+                streamKey={streamKey}
+                onChangeRtmpUrl={setRtmpUrl}
+                onChangeStreamKey={setStreamKey}
                 onUpdateSession={handleUpdateStreamSession}
                 onTriggerGraphic={(g) => handleAction('trigger_graphic', { graphic: g })}
                 onOpenViewer={() => setViewerMatchId(activeMatch.id)}

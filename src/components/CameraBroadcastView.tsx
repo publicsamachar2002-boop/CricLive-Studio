@@ -10,6 +10,8 @@ import {
   Mic,
   MicOff,
   Pencil,
+  Pin,
+  PinOff,
   Plus,
   Radio,
   RotateCcw,
@@ -19,6 +21,7 @@ import {
   Undo2,
   UserPlus,
   X,
+  Youtube,
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
@@ -28,12 +31,15 @@ import type {
   ExtraType,
   InningsSummary,
   Match,
+  Player,
+  StreamOverlaySettings,
   StreamSession,
   Team,
   WicketType,
 } from '../shared/types.ts';
 import { ballLabel, getPlayerName, getShortName } from '../shared/scoringEngine.ts';
 import { DEFAULT_THUMBNAILS } from '../shared/seedData.ts';
+import { DEFAULT_YOUTUBE_RTMP_URL, parseYouTubeUrl } from '../shared/youtube.ts';
 import { ballToneClass, BroadcastGraphicOverlay } from './BroadcastScorebug.tsx';
 
 interface CameraBroadcastViewProps {
@@ -43,6 +49,21 @@ interface CameraBroadcastViewProps {
   streamSession: StreamSession;
   activeGraphic: BroadcastGraphicEvent | null;
   busy: boolean;
+  standaloneMode: boolean;
+  rtmpUrl: string;
+  streamKey: string;
+  onChangeRtmpUrl: (url: string) => void;
+  onChangeStreamKey: (key: string) => void;
+  onUpdateSession: (patch: {
+    isLive?: boolean;
+    platform?: StreamSession['platform'];
+    destinationLabel?: string;
+    hasStreamKey?: boolean;
+    youtubeUrl?: string;
+    rtmpStatus?: StreamSession['rtmpStatus'];
+    rtmpError?: string;
+    overlay?: Partial<StreamOverlaySettings>;
+  }) => Promise<void>;
   onRecordBall: (payload: {
     runsOffBat: number;
     extras?: number;
@@ -56,6 +77,10 @@ interface CameraBroadcastViewProps {
   onUndo: () => Promise<void>;
   onAction: (action: string, data?: Record<string, unknown>) => Promise<void>;
   onEditBall: (ballId: string, patch: Partial<BallEvent>) => Promise<void>;
+  onSavePlayer: (
+    teamId: string,
+    payload: { playerId?: string; name: string; role?: Player['role'] }
+  ) => Promise<Player | null>;
   onTriggerGraphic: (graphic: Omit<BroadcastGraphicEvent, 'id' | 'timestamp'>) => Promise<void>;
   onMarkHighlight: (thumbnailDataUrl?: string, durationSec?: number) => Promise<void>;
   onToggleLive: () => Promise<void>;
@@ -318,10 +343,17 @@ export const CameraBroadcastView: React.FC<CameraBroadcastViewProps> = ({
   streamSession,
   activeGraphic,
   busy,
+  standaloneMode,
+  rtmpUrl,
+  streamKey,
+  onChangeRtmpUrl,
+  onChangeStreamKey,
+  onUpdateSession,
   onRecordBall,
   onUndo,
   onAction,
   onEditBall,
+  onSavePlayer,
   onTriggerGraphic,
   onMarkHighlight,
   onToggleLive,
@@ -336,9 +368,12 @@ export const CameraBroadcastView: React.FC<CameraBroadcastViewProps> = ({
   const audioCtxRef = useRef<AudioContext | null>(null);
   const audioRafRef = useRef<number | null>(null);
   const rafRef = useRef<number | null>(null);
+  const rtmpWsRef = useRef<WebSocket | null>(null);
+  const rtmpRecorderRef = useRef<MediaRecorder | null>(null);
 
   // Camera & Recording state
   const [cameraActive, setCameraActive] = useState(false);
+  const [cameraPinned, setCameraPinned] = useState(true);
   const [facingMode, setFacingMode] = useState<'environment' | 'user'>('environment');
   const [micMuted, setMicMuted] = useState(false);
   const [micLevel, setMicLevel] = useState(0);
@@ -348,6 +383,12 @@ export const CameraBroadcastView: React.FC<CameraBroadcastViewProps> = ({
   const [replayUrl, setReplayUrl] = useState<string | null>(null);
   const [slowMo, setSlowMo] = useState(false);
   const [lastClipUrl, setLastClipUrl] = useState<string | null>(null);
+
+  // YouTube Live RTMP relay state (stream key kept strictly in parent React memory)
+  const [showYoutubePanel, setShowYoutubePanel] = useState(false);
+  const [ytInput, setYtInput] = useState(streamSession.youtubeUrl ?? '');
+  const [ytStatus, setYtStatus] = useState<'idle' | 'connecting' | 'live' | 'error'>('idle');
+  const [ytMessage, setYtMessage] = useState<string | null>(null);
 
   // Camera Zoom state (hardware optical zoom + seamless digital center-crop zoom)
   const [zoom, setZoom] = useState(1);
@@ -373,12 +414,19 @@ export const CameraBroadcastView: React.FC<CameraBroadcastViewProps> = ({
   const [dismissedId, setDismissedId] = useState('');
   const [fielderName, setFielderName] = useState('');
   const [nextBatterId, setNextBatterId] = useState('');
+  const [newWicketBatterName, setNewWicketBatterName] = useState('');
   const [wicketRuns, setWicketRuns] = useState(0);
 
   const [editRuns, setEditRuns] = useState(0);
   const [editExtraType, setEditExtraType] = useState<ExtraType | ''>('');
   const [editIsWicket, setEditIsWicket] = useState(false);
   const [editCommentary, setEditCommentary] = useState('');
+  const [editBatterId, setEditBatterId] = useState('');
+  const [editBowlerId, setEditBowlerId] = useState('');
+
+  // Quick inline Add / Rename player state
+  const [newPlayerName, setNewPlayerName] = useState('');
+  const [renamingPlayer, setRenamingPlayer] = useState<{ teamId: string; playerId: string; name: string } | null>(null);
 
   // Keyboard-friendly custom live TV text & 100% editable keywords (nothing fixed!)
   const [customHeadline, setCustomHeadline] = useState('');
@@ -766,27 +814,210 @@ export const CameraBroadcastView: React.FC<CameraBroadcastViewProps> = ({
     await onRecordBall({ runsOffBat: runs });
   };
 
+  useEffect(() => {
+    setYtInput(streamSession.youtubeUrl ?? '');
+  }, [streamSession.youtubeUrl]);
+
+  const stopYoutubeRelay = useCallback(() => {
+    if (rtmpRecorderRef.current && rtmpRecorderRef.current.state !== 'inactive') {
+      try {
+        rtmpRecorderRef.current.stop();
+      } catch {
+        // ignore stop errors
+      }
+    }
+    rtmpRecorderRef.current = null;
+    if (rtmpWsRef.current) {
+      try {
+        if (rtmpWsRef.current.readyState === WebSocket.OPEN) {
+          rtmpWsRef.current.send(JSON.stringify({ type: 'stop' }));
+        }
+        rtmpWsRef.current.close();
+      } catch {
+        // ignore close errors
+      }
+      rtmpWsRef.current = null;
+    }
+    setYtStatus('idle');
+    setYtMessage(null);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      stopYoutubeRelay();
+    };
+  }, [stopYoutubeRelay]);
+
+  const startYoutubeRelay = async () => {
+    if (standaloneMode) {
+      setYtStatus('error');
+      setYtMessage(
+        label(
+          'Live RTMP push requires the web server relay. Save your YouTube link below or record & upload from this device.',
+          'सीधे YouTube RTMP के लिए सर्वर कनेक्शन चाहिए। नीचे अपना YouTube लिंक सेव करें या वीडियो रिकॉर्ड करें।',
+          lang
+        )
+      );
+      return;
+    }
+    const cleanKey = streamKey.trim();
+    if (!cleanKey) {
+      setShowYoutubePanel(true);
+      setYtStatus('error');
+      setYtMessage(label('Enter your YouTube Stream Key first.', 'पहले अपनी YouTube Stream Key डालें।', lang));
+      return;
+    }
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+
+    setYtStatus('connecting');
+    setYtMessage(label('Connecting to YouTube Live...', 'YouTube Live से कनेक्ट हो रहा है...', lang));
+
+    const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+    const ws = new WebSocket(`${proto}//${window.location.host}/ws/rtmp`);
+    rtmpWsRef.current = ws;
+
+    ws.onopen = () => {
+      ws.send(
+        JSON.stringify({
+          type: 'start',
+          matchId: match.id,
+          rtmpUrl: rtmpUrl.trim() || DEFAULT_YOUTUBE_RTMP_URL,
+          streamKey: cleanKey,
+        })
+      );
+
+      try {
+        const videoStream = canvas.captureStream(30);
+        const audioTracks = streamRef.current?.getAudioTracks() ?? [];
+        const combined = new MediaStream([
+          ...videoStream.getVideoTracks(),
+          ...audioTracks,
+        ]);
+        const mime = MediaRecorder.isTypeSupported('video/webm;codecs=vp8,opus')
+          ? 'video/webm;codecs=vp8,opus'
+          : 'video/webm';
+        const rec = new MediaRecorder(combined, {
+          mimeType: mime,
+          videoBitsPerSecond: 2_500_000,
+        });
+        rec.ondataavailable = (ev) => {
+          if (ev.data.size > 0 && ws.readyState === WebSocket.OPEN) {
+            ev.data.arrayBuffer().then((buf) => {
+              if (ws.readyState === WebSocket.OPEN) ws.send(buf);
+            });
+          }
+        };
+        rec.start(500);
+        rtmpRecorderRef.current = rec;
+      } catch {
+        setYtStatus('error');
+        setYtMessage(label('Could not start video encoder on this browser.', 'इस ब्राउज़र में वीडियो एनकोडर शुरू नहीं हुआ।', lang));
+        ws.close();
+      }
+    };
+
+    ws.onmessage = (ev) => {
+      try {
+        const msg = JSON.parse(String(ev.data)) as { type?: string; message?: string };
+        if (msg.type === 'status') {
+          setYtStatus('live');
+          setYtMessage(msg.message ?? label('LIVE on YouTube!', 'YouTube पर LIVE है!', lang));
+        } else if (msg.type === 'error') {
+          setYtStatus('error');
+          setYtMessage(msg.message ?? label('YouTube connection error.', 'YouTube कनेक्शन में समस्या।', lang));
+          if (rtmpRecorderRef.current && rtmpRecorderRef.current.state !== 'inactive') {
+            rtmpRecorderRef.current.stop();
+          }
+        } else if (msg.type === 'stopped') {
+          setYtStatus('idle');
+          setYtMessage(null);
+        }
+      } catch {
+        // ignore non-json frames
+      }
+    };
+
+    ws.onerror = () => {
+      setYtStatus('error');
+      setYtMessage(label('Could not reach RTMP relay server.', 'RTMP सर्वर से कनेक्ट नहीं हो पाया।', lang));
+    };
+
+    ws.onclose = () => {
+      if (rtmpRecorderRef.current && rtmpRecorderRef.current.state !== 'inactive') {
+        try {
+          rtmpRecorderRef.current.stop();
+        } catch {
+          // ignore
+        }
+      }
+      rtmpRecorderRef.current = null;
+      rtmpWsRef.current = null;
+      setYtStatus((cur) => (cur === 'live' || cur === 'connecting' ? 'idle' : cur));
+    };
+  };
+
+  const handleSaveYoutubeLink = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmed = ytInput.trim();
+    if (!trimmed) {
+      await onUpdateSession({ youtubeUrl: '' });
+      setYtMessage(label('YouTube link cleared.', 'YouTube लिंक हटा दिया गया।', lang));
+      return;
+    }
+    const parsed = parseYouTubeUrl(trimmed);
+    if (!parsed) {
+      setYtStatus('error');
+      setYtMessage(
+        label(
+          'Enter a valid YouTube link (e.g. youtube.com/live/... or youtu.be/...)',
+          'सही YouTube लिंक डालें (जैसे youtube.com/live/... या youtu.be/...)',
+          lang
+        )
+      );
+      return;
+    }
+    await onUpdateSession({
+      youtubeUrl: parsed.cleanUrl,
+      platform: 'youtube',
+      destinationLabel: 'YouTube Live',
+      hasStreamKey: Boolean(streamKey.trim()),
+    });
+    setYtStatus('idle');
+    setYtMessage(label('YouTube channel/live link saved for viewers!', 'YouTube लिंक लाइव दर्शकों के लिए सेव हो गया!', lang));
+  };
+
   const openWicketModal = (presetType: WicketType = 'Caught') => {
     setDismissedId(inn?.strikerId ?? '');
     setWicketType(presetType);
     setFielderName('');
     setWicketRuns(0);
+    setNewWicketBatterName('');
     setNextBatterId(availableNextBatters[0]?.id ?? '');
     setShowWicketSheet(true);
   };
 
   const confirmWicket = async () => {
+    let resolvedNextBatterId = nextBatterId || undefined;
+    if (newWicketBatterName.trim() && battingTeam) {
+      const created = await onSavePlayer(battingTeam.id, {
+        name: newWicketBatterName.trim(),
+        role: 'Batter',
+      });
+      if (created) resolvedNextBatterId = created.id;
+    }
     await onRecordBall({
       runsOffBat: wicketRuns,
       isWicket: true,
       wicketType,
       dismissedPlayerId: dismissedId || inn?.strikerId,
       fielderName: fielderName.trim() || undefined,
-      nextBatterId: nextBatterId || undefined,
+      nextBatterId: resolvedNextBatterId,
       extraType: selectedExtra ?? undefined,
       extras: selectedExtra ? 1 : 0,
     });
     setSelectedExtra(null);
+    setNewWicketBatterName('');
     setShowWicketSheet(false);
   };
 
@@ -796,6 +1027,8 @@ export const CameraBroadcastView: React.FC<CameraBroadcastViewProps> = ({
     setEditExtraType(ball.extraType ?? '');
     setEditIsWicket(ball.isWicket);
     setEditCommentary(ball.commentary ?? '');
+    setEditBatterId(ball.batterId);
+    setEditBowlerId(ball.bowlerId);
   };
 
   const saveEditBall = async () => {
@@ -806,6 +1039,8 @@ export const CameraBroadcastView: React.FC<CameraBroadcastViewProps> = ({
       extras: editExtraType ? Math.max(1, editingBall.extras || 1) : 0,
       isLegalDelivery: editExtraType !== 'WD' && editExtraType !== 'NB',
       isWicket: editIsWicket,
+      batterId: editBatterId || editingBall.batterId,
+      bowlerId: editBowlerId || editingBall.bowlerId,
       commentary: editCommentary.trim() || undefined,
     });
     setEditingBall(null);
@@ -949,47 +1184,66 @@ export const CameraBroadcastView: React.FC<CameraBroadcastViewProps> = ({
     <div className="space-y-4">
       <video ref={videoRef} playsInline muted className="hidden" />
 
-      {/* LIVE CAMERA + BROADCAST SCOREBUG VIEWPORT (supports two-finger pinch-to-zoom) */}
+      {/* PINNED LIVE CAMERA + BROADCAST SCOREBUG VIEWPORT (stays fixed on mobile while controls scroll underneath!) */}
       <div
-        onTouchStart={handleViewportTouchStart}
-        onTouchMove={handleViewportTouchMove}
-        onTouchEnd={handleViewportTouchEnd}
-        onTouchCancel={handleViewportTouchEnd}
-        className="relative w-full aspect-video rounded-2xl overflow-hidden bg-[#0A0D12] border border-white/15 shadow-2xl touch-pan-y select-none"
+        className={
+          cameraPinned
+            ? 'sticky top-[66px] md:top-[70px] z-20 -mx-3 sm:mx-0 px-3 sm:px-0 pt-1 pb-2 bg-[#0A0D12]/98 backdrop-blur-md shadow-[0_14px_30px_rgba(0,0,0,0.72)]'
+            : ''
+        }
       >
-        <canvas ref={canvasRef} width={1280} height={720} className="w-full h-full object-cover block" />
+        <div
+          onTouchStart={handleViewportTouchStart}
+          onTouchMove={handleViewportTouchMove}
+          onTouchEnd={handleViewportTouchEnd}
+          onTouchCancel={handleViewportTouchEnd}
+          className="relative w-full aspect-video rounded-2xl overflow-hidden bg-[#0A0D12] border border-white/15 shadow-2xl touch-pan-y select-none"
+        >
+          <canvas ref={canvasRef} width={1280} height={720} className="w-full h-full object-cover block" />
 
-        <div className="absolute top-3.5 left-3 right-3 flex items-center justify-between gap-2 z-20 pointer-events-none">
-          <div className="flex items-center gap-2 pointer-events-auto">
-            {streamSession.isLive && (
-              <span className="inline-flex items-center gap-1.5 rounded-lg bg-[#DC2626] px-2.5 py-1 text-xs font-bold text-white shadow">
-                <span className="w-2 h-2 rounded-full bg-white animate-live-pulse" />
-                {label('LIVE', 'लाइव', lang)}
+          <div className="absolute top-3 left-3 right-3 flex items-center justify-between gap-2 z-20 pointer-events-none">
+            <div className="flex items-center gap-1.5 pointer-events-auto flex-wrap">
+              {(streamSession.isLive || ytStatus === 'live') && (
+                <span className="inline-flex items-center gap-1.5 rounded-lg bg-[#DC2626] px-2.5 py-1 text-xs font-bold text-white shadow">
+                  <span className="w-2 h-2 rounded-full bg-white animate-live-pulse" />
+                  {ytStatus === 'live' ? label('YT LIVE', 'यूट्यूब लाइव', lang) : label('LIVE', 'लाइव', lang)}
+                </span>
+              )}
+              {isRecording && (
+                <span className="inline-flex items-center gap-1.5 rounded-lg bg-black/75 border border-white/15 px-2.5 py-1 text-xs font-mono-num font-bold text-[#F87171]">
+                  <CircleDot className="w-3.5 h-3.5" />
+                  REC {formatTimer(recordSeconds)}
+                </span>
+              )}
+              {zoom > 1.01 && (
+                <span className="inline-flex items-center rounded-lg bg-black/75 border border-[#22C55E]/40 px-2 py-1 text-xs font-mono-num font-bold text-[#4ADE80]">
+                  {zoom.toFixed(1)}×
+                </span>
+              )}
+            </div>
+
+            <div className="flex items-center gap-1.5 pointer-events-auto">
+              <button
+                type="button"
+                onClick={() => setCameraPinned((p) => !p)}
+                title={cameraPinned ? 'Unpin camera' : 'Pin camera to top'}
+                className="inline-flex items-center gap-1 rounded-lg bg-black/75 border border-white/15 px-2 py-1 text-[10px] font-bold text-white hover:bg-black/90 cursor-pointer"
+              >
+                {cameraPinned ? <Pin className="w-3 h-3 text-[#4ADE80]" /> : <PinOff className="w-3 h-3 text-[#94A3B8]" />}
+                <span>{cameraPinned ? label('Pinned', 'पिन', lang) : label('Pin', 'पिन करें', lang)}</span>
+              </button>
+              <span className="rounded-lg bg-black/65 border border-white/10 px-2 py-1 text-[10px] font-medium text-[#CBD5E1]">
+                {cameraActive
+                  ? facingMode === 'environment'
+                    ? label('Back', 'पीछे', lang)
+                    : label('Front', 'आगे', lang)
+                  : label('Preview', 'प्रीव्यू', lang)}
               </span>
-            )}
-            {isRecording && (
-              <span className="inline-flex items-center gap-1.5 rounded-lg bg-black/75 border border-white/15 px-2.5 py-1 text-xs font-mono-num font-bold text-[#F87171]">
-                <CircleDot className="w-3.5 h-3.5" />
-                REC {formatTimer(recordSeconds)}
-              </span>
-            )}
-            {zoom > 1.01 && (
-              <span className="inline-flex items-center rounded-lg bg-black/75 border border-[#22C55E]/40 px-2 py-1 text-xs font-mono-num font-bold text-[#4ADE80]">
-                {zoom.toFixed(1)}×
-              </span>
-            )}
+            </div>
           </div>
 
-          <span className="rounded-lg bg-black/65 border border-white/10 px-2.5 py-1 text-[11px] font-medium text-[#CBD5E1]">
-            {cameraActive
-              ? facingMode === 'environment'
-                ? label('Back Cam', 'पीछे कैमरा', lang)
-                : label('Front Cam', 'आगे कैमरा', lang)
-              : label('Preview', 'प्रीव्यू', lang)}
-          </span>
+          <BroadcastGraphicOverlay graphic={activeGraphic} />
         </div>
-
-        <BroadcastGraphicOverlay graphic={activeGraphic} />
       </div>
 
       {/* CAMERA ZOOM BAR (Optical + Digital Canvas Zoom · Pinch / Slider / Presets) */}
@@ -1124,17 +1378,119 @@ export const CameraBroadcastView: React.FC<CameraBroadcastViewProps> = ({
 
         <button
           type="button"
-          onClick={onToggleLive}
+          onClick={() => (ytStatus === 'live' ? stopYoutubeRelay() : setShowYoutubePanel((v) => !v))}
           className={`flex flex-col sm:flex-row items-center justify-center gap-1.5 rounded-xl py-2.5 px-2 text-[11px] sm:text-xs font-bold border cursor-pointer min-h-[48px] ${
-            streamSession.isLive
+            ytStatus === 'live' || streamSession.isLive
               ? 'bg-[#DC2626] border-[#F87171]/60 text-white'
-              : 'bg-[#F59E0B] border-[#FDE68A]/50 text-[#0A0D12]'
+              : 'bg-[#FF0000]/15 border-[#FF0000]/45 text-[#FCA5A5] hover:bg-[#FF0000]/25'
           }`}
         >
-          <Radio className="w-4 h-4 shrink-0" />
-          <span>{streamSession.isLive ? label('End Live', 'बंद लाइव', lang) : label('Go Live', 'लाइव', lang)}</span>
+          <Youtube className="w-4 h-4 shrink-0" />
+          <span>{ytStatus === 'live' ? label('Stop YT', 'रोकें YT', lang) : label('YouTube', 'यूट्यूब', lang)}</span>
         </button>
       </div>
+
+      {/* EXPANDABLE YOUTUBE LIVE CONNECT & DIRECT RTMP BROADCAST PANEL */}
+      {(showYoutubePanel || ytStatus === 'live' || ytStatus === 'connecting') && (
+        <div className="rounded-2xl bg-[#121720] border border-[#EF4444]/40 p-4 space-y-3">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-sm font-bold text-white">
+              <Youtube className="w-4 h-4 text-[#EF4444]" />
+              <span>{label('YouTube Live Connect', 'YouTube लाइव कनेक्ट करें', lang)}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setShowYoutubePanel(false)}
+              className="p-1 text-[#8E9AAF] hover:text-white cursor-pointer"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+
+          <form onSubmit={handleSaveYoutubeLink} className="flex flex-col sm:flex-row gap-2">
+            <input
+              type="url"
+              value={ytInput}
+              onChange={(e) => setYtInput(e.target.value)}
+              placeholder="https://youtube.com/live/... or https://youtube.com/@YourChannel"
+              className="flex-1 rounded-xl bg-[#0A0D12] border border-white/12 px-3 py-2 text-sm text-white placeholder-[#64748B]"
+            />
+            <button
+              type="submit"
+              className="px-4 py-2 rounded-xl bg-[#19212E] border border-white/12 text-xs font-bold text-white hover:bg-[#222C3C] cursor-pointer min-h-[42px] shrink-0"
+            >
+              {label('Save Link', 'लिंक सेव', lang)}
+            </button>
+          </form>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+            <input
+              type="text"
+              value={rtmpUrl}
+              onChange={(e) => onChangeRtmpUrl(e.target.value)}
+              placeholder="rtmps://a.rtmp.youtube.com/live2"
+              className="rounded-xl bg-[#0A0D12] border border-white/12 px-3 py-2 text-xs font-mono text-white placeholder-[#64748B]"
+            />
+            <input
+              type="password"
+              value={streamKey}
+              onChange={(e) => onChangeStreamKey(e.target.value)}
+              placeholder={label('YouTube Stream Key (memory only)', 'YouTube Stream Key डालें', lang)}
+              className="rounded-xl bg-[#0A0D12] border border-amber-400/35 px-3 py-2 text-xs font-mono text-white placeholder-[#64748B]"
+            />
+          </div>
+
+          {ytMessage && (
+            <div
+              className={`rounded-lg px-3 py-2 text-xs font-semibold ${
+                ytStatus === 'live'
+                  ? 'bg-[#14532D]/40 border border-[#22C55E]/40 text-[#86EFAC]'
+                  : ytStatus === 'error'
+                    ? 'bg-[#DC2626]/20 border border-[#EF4444]/40 text-[#FCA5A5]'
+                    : 'bg-[#19212E] border border-white/10 text-[#FDE68A]'
+              }`}
+            >
+              {ytMessage}
+            </div>
+          )}
+
+          <div className="flex flex-wrap items-center gap-2">
+            {ytStatus === 'live' || ytStatus === 'connecting' ? (
+              <button
+                type="button"
+                onClick={stopYoutubeRelay}
+                className="flex-1 py-2.5 px-4 rounded-xl bg-[#DC2626] hover:bg-[#B91C1C] text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer min-h-[44px]"
+              >
+                <Square className="w-3.5 h-3.5" />
+                <span>{label('Stop YouTube Live', 'YouTube लाइव रोकें', lang)}</span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={startYoutubeRelay}
+                className="flex-1 py-2.5 px-4 rounded-xl bg-[#DC2626] hover:bg-[#B91C1C] text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer min-h-[44px]"
+              >
+                <Radio className="w-3.5 h-3.5" />
+                <span>{label('Go Live to YouTube', 'YouTube पर लाइव शुरू करें', lang)}</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={onToggleLive}
+              className="py-2.5 px-4 rounded-xl bg-[#F59E0B] hover:bg-[#D97706] text-[#0A0D12] text-xs font-bold cursor-pointer min-h-[44px]"
+            >
+              {streamSession.isLive ? label('End Score Link', 'स्कोर लिंक बंद', lang) : label('Live Score Badge', 'लाइव बैज ON', lang)}
+            </button>
+          </div>
+          <p className="text-[11px] text-[#8E9AAF] leading-relaxed">
+            {label(
+              'Stream Key stays in memory only (never saved to disk). You can get it in YouTube Studio → Go Live → Stream Key.',
+              'आपकी Stream Key कहीं सेव नहीं होती (सिर्फ़ मेमोरी में रहती है)। YouTube Studio → Go Live से अपनी Key कॉपी करें।',
+              lang
+            )}
+          </p>
+        </div>
+      )}
 
       {/* AUDIO LEVEL + LANGUAGE SWITCHER (Hindi + English) */}
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl bg-[#121720] border border-white/10 px-4 py-2.5">
@@ -1213,26 +1569,36 @@ export const CameraBroadcastView: React.FC<CameraBroadcastViewProps> = ({
           </div>
         </div>
 
-        {/* This Over Balls (Tap to edit) */}
-        <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
-          <span className="text-[11px] font-semibold text-[#8E9AAF] mr-1 shrink-0">
-            {label('Over', 'ओवर', lang)}{' '}
-            {Math.max(1, Math.floor(summary.legalBalls / 6) + (summary.legalBalls % 6 === 0 && summary.legalBalls > 0 ? 0 : 1))}
-          </span>
-          {summary.currentOverBalls.length === 0 ? (
-            <span className="text-xs text-[#64748B]">{label('New over', 'नया ओवर', lang)}</span>
-          ) : (
-            summary.currentOverBalls.map((b) => (
-              <button
-                key={b.id}
-                type="button"
-                onClick={() => openEditBall(b)}
-                className={`min-w-[30px] h-7 px-1.5 rounded-md border text-[11px] font-bold font-mono-num cursor-pointer shrink-0 ${ballToneClass(b)}`}
-              >
-                {ballLabel(b)}
-              </button>
-            ))
-          )}
+        {/* This Over Balls (Tap to edit) + End Over control */}
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
+            <span className="text-[11px] font-semibold text-[#8E9AAF] mr-1 shrink-0">
+              {label('Over', 'ओवर', lang)}{' '}
+              {Math.max(1, Math.floor(summary.legalBalls / 6) + (summary.legalBalls % 6 === 0 && summary.legalBalls > 0 ? 0 : 1))}
+            </span>
+            {summary.currentOverBalls.length === 0 ? (
+              <span className="text-xs text-[#64748B]">{label('New over', 'नया ओवर', lang)}</span>
+            ) : (
+              summary.currentOverBalls.map((b) => (
+                <button
+                  key={b.id}
+                  type="button"
+                  onClick={() => openEditBall(b)}
+                  className={`min-w-[30px] h-7 px-1.5 rounded-md border text-[11px] font-bold font-mono-num cursor-pointer shrink-0 ${ballToneClass(b)}`}
+                >
+                  {ballLabel(b)}
+                </button>
+              ))
+            )}
+          </div>
+          <button
+            type="button"
+            disabled={busy || summary.isInningsComplete}
+            onClick={() => onAction('end_current_over')}
+            className="rounded-lg bg-[#19212E] border border-white/12 px-2.5 py-1 text-[10px] font-bold text-[#FDE68A] hover:bg-[#222C3C] whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-40"
+          >
+            {label('End Over', 'ओवर खत्म', lang)}
+          </button>
         </div>
 
         {/* Innings Break Banner inside Camera */}
@@ -1251,61 +1617,115 @@ export const CameraBroadcastView: React.FC<CameraBroadcastViewProps> = ({
           </div>
         )}
 
-        {/* Active Striker / Non-Striker / Bowler Strip */}
+        {/* Active Striker / Non-Striker / Bowler Strip (Tap to swap/select, Pencil to rename!) */}
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-          <button
-            type="button"
-            onClick={() => setShowBatterSheet('striker')}
-            className="rounded-xl bg-[#19212E] border border-white/10 px-3 py-2.5 flex items-center justify-between gap-2 text-left hover:bg-[#222C3C] cursor-pointer min-h-[50px]"
-          >
-            <div className="min-w-0">
-              <div className="text-[10px] font-semibold text-[#4ADE80]">
-                {label('Striker *', 'स्ट्राइकर *', lang)}
+          <div className="rounded-xl bg-[#19212E] border border-white/10 px-2.5 py-2 flex items-center gap-1.5 min-h-[52px]">
+            <button
+              type="button"
+              onClick={() => setShowBatterSheet('striker')}
+              className="flex-1 min-w-0 flex items-center justify-between gap-2 text-left cursor-pointer"
+            >
+              <div className="min-w-0">
+                <div className="text-[10px] font-semibold text-[#4ADE80]">
+                  {label('Striker *', 'स्ट्राइकर *', lang)}
+                </div>
+                <div className="text-xs font-bold text-white truncate">
+                  {striker?.name ?? getPlayerName(battingTeam, inn?.strikerId ?? '')}
+                </div>
               </div>
-              <div className="text-xs font-bold text-white truncate">
-                {striker?.name ?? getPlayerName(battingTeam, inn?.strikerId ?? '')}
-              </div>
-            </div>
-            <span className="font-mono-num text-sm font-bold text-white shrink-0">
-              {striker?.runs ?? 0}({striker?.balls ?? 0})
-            </span>
-          </button>
+              <span className="font-mono-num text-sm font-bold text-white shrink-0">
+                {striker?.runs ?? 0}({striker?.balls ?? 0})
+              </span>
+            </button>
+            {battingTeam && inn?.strikerId && (
+              <button
+                type="button"
+                aria-label="Rename striker"
+                onClick={() =>
+                  setRenamingPlayer({
+                    teamId: battingTeam.id,
+                    playerId: inn.strikerId,
+                    name: striker?.name ?? getPlayerName(battingTeam, inn.strikerId),
+                  })
+                }
+                className="p-1.5 rounded-lg text-[#94A3B8] hover:text-[#FDE68A] hover:bg-white/10 cursor-pointer shrink-0"
+              >
+                <Pencil className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
 
-          <button
-            type="button"
-            onClick={() => setShowBatterSheet('nonStriker')}
-            className="rounded-xl bg-[#19212E] border border-white/10 px-3 py-2.5 flex items-center justify-between gap-2 text-left hover:bg-[#222C3C] cursor-pointer min-h-[50px]"
-          >
-            <div className="min-w-0">
-              <div className="text-[10px] font-semibold text-[#8E9AAF]">
-                {label('Non-Striker', 'नॉन-स्ट्राइकर', lang)}
+          <div className="rounded-xl bg-[#19212E] border border-white/10 px-2.5 py-2 flex items-center gap-1.5 min-h-[52px]">
+            <button
+              type="button"
+              onClick={() => setShowBatterSheet('nonStriker')}
+              className="flex-1 min-w-0 flex items-center justify-between gap-2 text-left cursor-pointer"
+            >
+              <div className="min-w-0">
+                <div className="text-[10px] font-semibold text-[#8E9AAF]">
+                  {label('Non-Striker', 'नॉन-स्ट्राइकर', lang)}
+                </div>
+                <div className="text-xs font-semibold text-[#CBD5E1] truncate">
+                  {nonStriker?.name ?? getPlayerName(battingTeam, inn?.nonStrikerId ?? '')}
+                </div>
               </div>
-              <div className="text-xs font-semibold text-[#CBD5E1] truncate">
-                {nonStriker?.name ?? getPlayerName(battingTeam, inn?.nonStrikerId ?? '')}
-              </div>
-            </div>
-            <span className="font-mono-num text-sm font-bold text-[#CBD5E1] shrink-0">
-              {nonStriker?.runs ?? 0}({nonStriker?.balls ?? 0})
-            </span>
-          </button>
+              <span className="font-mono-num text-sm font-bold text-[#CBD5E1] shrink-0">
+                {nonStriker?.runs ?? 0}({nonStriker?.balls ?? 0})
+              </span>
+            </button>
+            {battingTeam && inn?.nonStrikerId && (
+              <button
+                type="button"
+                aria-label="Rename non-striker"
+                onClick={() =>
+                  setRenamingPlayer({
+                    teamId: battingTeam.id,
+                    playerId: inn.nonStrikerId,
+                    name: nonStriker?.name ?? getPlayerName(battingTeam, inn.nonStrikerId),
+                  })
+                }
+                className="p-1.5 rounded-lg text-[#94A3B8] hover:text-[#FDE68A] hover:bg-white/10 cursor-pointer shrink-0"
+              >
+                <Pencil className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
 
-          <button
-            type="button"
-            onClick={() => setShowBowlerSheet(true)}
-            className="rounded-xl bg-[#19212E] border border-white/10 px-3 py-2.5 flex items-center justify-between gap-2 text-left hover:bg-[#222C3C] cursor-pointer min-h-[50px]"
-          >
-            <div className="min-w-0">
-              <div className="text-[10px] font-semibold text-[#FDE68A]">
-                {label('Bowler', 'बॉलर', lang)}
+          <div className="rounded-xl bg-[#19212E] border border-white/10 px-2.5 py-2 flex items-center gap-1.5 min-h-[52px]">
+            <button
+              type="button"
+              onClick={() => setShowBowlerSheet(true)}
+              className="flex-1 min-w-0 flex items-center justify-between gap-2 text-left cursor-pointer"
+            >
+              <div className="min-w-0">
+                <div className="text-[10px] font-semibold text-[#FDE68A]">
+                  {label('Bowler', 'बॉलर', lang)}
+                </div>
+                <div className="text-xs font-semibold text-white truncate">
+                  {currentBowler?.name ?? getPlayerName(bowlingTeam, inn?.currentBowlerId ?? '')}
+                </div>
               </div>
-              <div className="text-xs font-semibold text-white truncate">
-                {currentBowler?.name ?? getPlayerName(bowlingTeam, inn?.currentBowlerId ?? '')}
-              </div>
-            </div>
-            <span className="font-mono-num text-xs font-bold text-[#FDE68A] shrink-0">
-              {currentBowler ? `${currentBowler.wickets}-${currentBowler.runs} (${currentBowler.oversDisplay})` : '0-0'}
-            </span>
-          </button>
+              <span className="font-mono-num text-xs font-bold text-[#FDE68A] shrink-0">
+                {currentBowler ? `${currentBowler.wickets}-${currentBowler.runs} (${currentBowler.oversDisplay})` : '0-0'}
+              </span>
+            </button>
+            {bowlingTeam && inn?.currentBowlerId && (
+              <button
+                type="button"
+                aria-label="Rename bowler"
+                onClick={() =>
+                  setRenamingPlayer({
+                    teamId: bowlingTeam.id,
+                    playerId: inn.currentBowlerId,
+                    name: currentBowler?.name ?? getPlayerName(bowlingTeam, inn.currentBowlerId),
+                  })
+                }
+                className="p-1.5 rounded-lg text-[#94A3B8] hover:text-[#FDE68A] hover:bg-white/10 cursor-pointer shrink-0"
+              >
+                <Pencil className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
         </div>
 
         {/* Selected Extra Banner */}
@@ -1784,7 +2204,7 @@ export const CameraBroadcastView: React.FC<CameraBroadcastViewProps> = ({
             )}
 
             <label className="block text-xs text-[#8E9AAF] space-y-1">
-              <span>{label('Next Batter', 'अगला बैटर', lang)}</span>
+              <span>{label('Next Batter (Pick or Type New)', 'अगला बैटर (चुनें या नया नाम लिखें)', lang)}</span>
               <select
                 value={nextBatterId}
                 onChange={(e) => setNextBatterId(e.target.value)}
@@ -1797,6 +2217,15 @@ export const CameraBroadcastView: React.FC<CameraBroadcastViewProps> = ({
                   </option>
                 ))}
               </select>
+              <input
+                type="text"
+                inputMode="text"
+                maxLength={40}
+                value={newWicketBatterName}
+                onChange={(e) => setNewWicketBatterName(e.target.value)}
+                placeholder={label('Or type new batter name...', 'या नया बैटर का नाम टाइप करें...', lang)}
+                className="w-full rounded-xl bg-[#0A0D12] border border-amber-400/30 px-3 py-2 text-sm text-white placeholder-[#64748B]"
+              />
             </label>
 
             <button
@@ -1823,32 +2252,81 @@ export const CameraBroadcastView: React.FC<CameraBroadcastViewProps> = ({
                 <X className="w-5 h-5" />
               </button>
             </div>
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                if (!bowlingTeam || !newPlayerName.trim()) return;
+                const created = await onSavePlayer(bowlingTeam.id, {
+                  name: newPlayerName.trim(),
+                  role: 'Bowler',
+                });
+                if (created) {
+                  await onAction('change_bowler', { bowlerId: created.id });
+                  setNewPlayerName('');
+                  setShowBowlerSheet(false);
+                }
+              }}
+              className="flex items-center gap-2"
+            >
+              <input
+                type="text"
+                inputMode="text"
+                maxLength={40}
+                value={newPlayerName}
+                onChange={(e) => setNewPlayerName(e.target.value)}
+                placeholder={label('Type new bowler name...', 'नया बॉलर नाम टाइप करें...', lang)}
+                className="flex-1 rounded-xl bg-[#0A0D12] border border-amber-400/30 px-3 py-2 text-sm text-white placeholder-[#64748B]"
+              />
+              <button
+                type="submit"
+                disabled={!newPlayerName.trim()}
+                className="px-3 py-2 rounded-xl bg-[#16A34A] text-white text-xs font-bold disabled:opacity-40 cursor-pointer shrink-0 min-h-[40px]"
+              >
+                + {label('Add', 'जोड़ें', lang)}
+              </button>
+            </form>
             <div className="space-y-1.5">
               {(bowlingTeam?.players ?? []).map((p) => {
                 const stats = summary.bowlers.find((b) => b.playerId === p.id);
                 const isCurrent = p.id === inn?.currentBowlerId;
                 return (
-                  <button
+                  <div
                     key={p.id}
-                    type="button"
-                    onClick={async () => {
-                      await onAction('change_bowler', { bowlerId: p.id });
-                      setShowBowlerSheet(false);
-                    }}
-                    className={`w-full flex items-center justify-between px-4 py-3 rounded-xl border text-left cursor-pointer min-h-[52px] ${
+                    className={`flex items-center gap-1.5 rounded-xl border pr-2 ${
                       isCurrent
                         ? 'bg-[#16A34A]/20 border-[#22C55E]/50 text-white'
-                        : 'bg-[#19212E] border-white/8 text-[#CBD5E1] hover:bg-[#222C3C]'
+                        : 'bg-[#19212E] border-white/8 text-[#CBD5E1]'
                     }`}
                   >
-                    <div>
-                      <div className="text-sm font-semibold">{p.name}</div>
-                      <div className="text-[11px] text-[#8E9AAF]">{p.role}</div>
-                    </div>
-                    <div className="text-xs font-mono-num text-[#FDE68A]">
-                      {stats ? `${stats.oversDisplay} ov · ${stats.wickets}-${stats.runs}` : '0.0 ov'}
-                    </div>
-                  </button>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        await onAction('change_bowler', { bowlerId: p.id });
+                        setShowBowlerSheet(false);
+                      }}
+                      className="flex-1 flex items-center justify-between px-4 py-3 text-left cursor-pointer min-h-[52px]"
+                    >
+                      <div>
+                        <div className="text-sm font-semibold">{p.name}</div>
+                        <div className="text-[11px] text-[#8E9AAF]">{p.role}</div>
+                      </div>
+                      <div className="text-xs font-mono-num text-[#FDE68A]">
+                        {stats ? `${stats.oversDisplay} ov · ${stats.wickets}-${stats.runs}` : '0.0 ov'}
+                      </div>
+                    </button>
+                    {bowlingTeam && (
+                      <button
+                        type="button"
+                        aria-label={`Rename ${p.name}`}
+                        onClick={() =>
+                          setRenamingPlayer({ teamId: bowlingTeam.id, playerId: p.id, name: p.name })
+                        }
+                        className="p-2 rounded-lg text-[#94A3B8] hover:text-[#FDE68A] hover:bg-white/10 cursor-pointer shrink-0"
+                      >
+                        <Pencil className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
                 );
               })}
             </div>
@@ -1859,7 +2337,7 @@ export const CameraBroadcastView: React.FC<CameraBroadcastViewProps> = ({
       {/* BATTER PICKER */}
       {showBatterSheet && (
         <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/75 backdrop-blur-sm">
-          <div className="w-full sm:max-w-md rounded-t-3xl sm:rounded-2xl bg-[#121720] border border-white/10 p-5 space-y-3 max-h-[80vh] overflow-y-auto">
+          <div className="w-full sm:max-w-md rounded-t-3xl sm:rounded-2xl bg-[#121720] border border-white/10 p-5 space-y-3 max-h-[85vh] overflow-y-auto">
             <div className="flex items-center justify-between">
               <h3 className="font-display text-2xl font-bold text-white">
                 {showBatterSheet === 'striker'
@@ -1870,33 +2348,127 @@ export const CameraBroadcastView: React.FC<CameraBroadcastViewProps> = ({
                 <X className="w-5 h-5" />
               </button>
             </div>
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                if (!battingTeam || !newPlayerName.trim()) return;
+                const created = await onSavePlayer(battingTeam.id, {
+                  name: newPlayerName.trim(),
+                  role: 'Batter',
+                });
+                if (created) {
+                  await onAction('select_batter', { slot: showBatterSheet, batterId: created.id });
+                  setNewPlayerName('');
+                  setShowBatterSheet(null);
+                }
+              }}
+              className="flex items-center gap-2"
+            >
+              <input
+                type="text"
+                inputMode="text"
+                maxLength={40}
+                value={newPlayerName}
+                onChange={(e) => setNewPlayerName(e.target.value)}
+                placeholder={label('Type new batter name...', 'नया बैटर नाम टाइप करें...', lang)}
+                className="flex-1 rounded-xl bg-[#0A0D12] border border-amber-400/30 px-3 py-2 text-sm text-white placeholder-[#64748B]"
+              />
+              <button
+                type="submit"
+                disabled={!newPlayerName.trim()}
+                className="px-3 py-2 rounded-xl bg-[#16A34A] text-white text-xs font-bold disabled:opacity-40 cursor-pointer shrink-0 min-h-[40px]"
+              >
+                + {label('Add', 'जोड़ें', lang)}
+              </button>
+            </form>
             <div className="space-y-1.5">
               {(battingTeam?.players ?? [])
                 .filter((p) => !dismissedIds.has(p.id))
                 .map((p) => {
                   const stats = summary.batters.find((b) => b.playerId === p.id);
                   return (
-                    <button
+                    <div
                       key={p.id}
-                      type="button"
-                      onClick={async () => {
-                        await onAction('select_batter', { slot: showBatterSheet, batterId: p.id });
-                        setShowBatterSheet(null);
-                      }}
-                      className="w-full flex items-center justify-between px-4 py-3 rounded-xl bg-[#19212E] border border-white/8 text-left hover:bg-[#222C3C] cursor-pointer min-h-[52px]"
+                      className="flex items-center gap-1.5 rounded-xl bg-[#19212E] border border-white/8 pr-2"
                     >
-                      <div>
-                        <div className="text-sm font-semibold text-white">{p.name}</div>
-                        <div className="text-[11px] text-[#8E9AAF]">{p.role}</div>
-                      </div>
-                      <div className="text-xs font-mono-num text-[#CBD5E1]">
-                        {stats ? `${stats.runs}(${stats.balls})` : label('Yet to bat', 'बाकी है', lang)}
-                      </div>
-                    </button>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          await onAction('select_batter', { slot: showBatterSheet, batterId: p.id });
+                          setShowBatterSheet(null);
+                        }}
+                        className="flex-1 flex items-center justify-between px-4 py-3 text-left hover:bg-white/[0.03] cursor-pointer min-h-[52px]"
+                      >
+                        <div>
+                          <div className="text-sm font-semibold text-white">{p.name}</div>
+                          <div className="text-[11px] text-[#8E9AAF]">{p.role}</div>
+                        </div>
+                        <div className="text-xs font-mono-num text-[#CBD5E1]">
+                          {stats ? `${stats.runs}(${stats.balls})` : label('Yet to bat', 'बाकी है', lang)}
+                        </div>
+                      </button>
+                      {battingTeam && (
+                        <button
+                          type="button"
+                          aria-label={`Rename ${p.name}`}
+                          onClick={() =>
+                            setRenamingPlayer({ teamId: battingTeam.id, playerId: p.id, name: p.name })
+                          }
+                          className="p-2 rounded-lg text-[#94A3B8] hover:text-[#FDE68A] hover:bg-white/10 cursor-pointer shrink-0"
+                        >
+                          <Pencil className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
                   );
                 })}
             </div>
           </div>
+        </div>
+      )}
+
+      {/* INLINE PLAYER RENAME MODAL */}
+      {renamingPlayer && (
+        <div className="fixed inset-0 z-[60] flex items-end sm:items-center justify-center bg-black/80 backdrop-blur-sm">
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              if (!renamingPlayer.name.trim()) return;
+              await onSavePlayer(renamingPlayer.teamId, {
+                playerId: renamingPlayer.playerId,
+                name: renamingPlayer.name.trim(),
+              });
+              setRenamingPlayer(null);
+            }}
+            className="w-full sm:max-w-sm rounded-t-3xl sm:rounded-2xl bg-[#121720] border border-white/15 p-5 space-y-3.5"
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="font-display text-2xl font-bold text-white">
+                {label('Rename Player', 'खिलाड़ी का नाम बदलें', lang)}
+              </h3>
+              <button type="button" onClick={() => setRenamingPlayer(null)} className="p-2 text-[#8E9AAF] hover:text-white cursor-pointer">
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <input
+              type="text"
+              autoFocus
+              required
+              maxLength={40}
+              value={renamingPlayer.name}
+              onChange={(e) => setRenamingPlayer({ ...renamingPlayer, name: e.target.value })}
+              placeholder={label('Type player name (Hindi / English)...', 'खिलाड़ी का नाम टाइप करें...', lang)}
+              className="w-full rounded-xl bg-[#0A0D12] border border-amber-400/35 px-3 py-2.5 text-sm text-white"
+            />
+            <div className="flex gap-2">
+              <button type="button" onClick={() => setRenamingPlayer(null)} className="flex-1 py-3 rounded-xl bg-[#19212E] text-sm font-semibold text-[#CBD5E1] cursor-pointer">
+                {label('Cancel', 'रद्द', lang)}
+              </button>
+              <button type="submit" className="flex-1 py-3 rounded-xl bg-[#16A34A] text-sm font-bold text-white cursor-pointer">
+                {label('Save Name', 'सेव करें', lang)}
+              </button>
+            </div>
+          </form>
         </div>
       )}
 
@@ -1938,6 +2510,32 @@ export const CameraBroadcastView: React.FC<CameraBroadcastViewProps> = ({
                 </option>
               ))}
             </select>
+            <div className="grid grid-cols-2 gap-2.5">
+              <label className="block text-xs text-[#8E9AAF] space-y-1">
+                <span>{label('Batter', 'बैटर', lang)}</span>
+                <select
+                  value={editBatterId}
+                  onChange={(e) => setEditBatterId(e.target.value)}
+                  className="w-full rounded-xl bg-[#19212E] border border-white/10 px-2.5 py-2 text-xs text-white"
+                >
+                  {(battingTeam?.players ?? []).map((p) => (
+                    <option key={p.id} value={p.id}>{p.name}</option>
+                  ))}
+                </select>
+              </label>
+              <label className="block text-xs text-[#8E9AAF] space-y-1">
+                <span>{label('Bowler', 'बॉलर', lang)}</span>
+                <select
+                  value={editBowlerId}
+                  onChange={(e) => setEditBowlerId(e.target.value)}
+                  className="w-full rounded-xl bg-[#19212E] border border-white/10 px-2.5 py-2 text-xs text-white"
+                >
+                  {(bowlingTeam?.players ?? []).map((p) => (
+                    <option key={p.id} value={p.id}>{p.name}</option>
+                  ))}
+                </select>
+              </label>
+            </div>
             <label className="block text-xs text-[#8E9AAF] space-y-1">
               <span>{label('Commentary / Note', 'कमेंट्री / नोट', lang)}</span>
               <input

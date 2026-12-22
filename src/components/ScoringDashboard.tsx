@@ -14,6 +14,7 @@ import type {
   ExtraType,
   InningsSummary,
   Match,
+  Player,
   Team,
   WicketType,
 } from '../shared/types.ts';
@@ -43,6 +44,10 @@ interface ScoringDashboardProps {
   onUndo: () => Promise<void>;
   onAction: (action: string, data?: Record<string, unknown>) => Promise<void>;
   onEditBall: (ballId: string, patch: Partial<BallEvent>) => Promise<void>;
+  onSavePlayer: (
+    teamId: string,
+    payload: { playerId?: string; name: string; role?: Player['role'] }
+  ) => Promise<Player | null>;
   onMarkHighlight: () => Promise<void>;
   onOpenCamera: () => void;
   busy: boolean;
@@ -65,6 +70,7 @@ export const ScoringDashboard: React.FC<ScoringDashboardProps> = ({
   onUndo,
   onAction,
   onEditBall,
+  onSavePlayer,
   onMarkHighlight,
   onOpenCamera,
   busy,
@@ -88,6 +94,13 @@ export const ScoringDashboard: React.FC<ScoringDashboardProps> = ({
   const [editExtraType, setEditExtraType] = useState<ExtraType | ''>('');
   const [editIsWicket, setEditIsWicket] = useState(false);
   const [editCommentary, setEditCommentary] = useState('');
+  const [editBatterId, setEditBatterId] = useState('');
+  const [editBowlerId, setEditBowlerId] = useState('');
+
+  // Quick inline Add / Rename player state
+  const [newPlayerName, setNewPlayerName] = useState('');
+  const [newWicketBatterName, setNewWicketBatterName] = useState('');
+  const [renamingPlayer, setRenamingPlayer] = useState<{ teamId: string; playerId: string; name: string } | null>(null);
 
   // Edit match info modal state (rename title, venue, overs anytime by typing)
   const [showMatchEdit, setShowMatchEdit] = useState(false);
@@ -149,22 +162,32 @@ export const ScoringDashboard: React.FC<ScoringDashboardProps> = ({
     setWicketType('Caught');
     setFielderName('');
     setWicketRuns(0);
+    setNewWicketBatterName('');
     setNextBatterId(availableNextBatters[0]?.id ?? '');
     setShowWicketSheet(true);
   };
 
   const confirmWicket = async () => {
+    let resolvedNextBatterId = nextBatterId || undefined;
+    if (newWicketBatterName.trim() && battingTeam) {
+      const created = await onSavePlayer(battingTeam.id, {
+        name: newWicketBatterName.trim(),
+        role: 'Batter',
+      });
+      if (created) resolvedNextBatterId = created.id;
+    }
     await onRecordBall({
       runsOffBat: wicketRuns,
       isWicket: true,
       wicketType,
       dismissedPlayerId: dismissedId || inn?.strikerId,
       fielderName: fielderName.trim() || undefined,
-      nextBatterId: nextBatterId || undefined,
+      nextBatterId: resolvedNextBatterId,
       extraType: selectedExtra ?? undefined,
       extras: selectedExtra ? 1 : 0,
     });
     setSelectedExtra(null);
+    setNewWicketBatterName('');
     setShowWicketSheet(false);
   };
 
@@ -174,6 +197,8 @@ export const ScoringDashboard: React.FC<ScoringDashboardProps> = ({
     setEditExtraType(ball.extraType ?? '');
     setEditIsWicket(ball.isWicket);
     setEditCommentary(ball.commentary ?? '');
+    setEditBatterId(ball.batterId);
+    setEditBowlerId(ball.bowlerId);
   };
 
   const saveEditBall = async () => {
@@ -184,6 +209,8 @@ export const ScoringDashboard: React.FC<ScoringDashboardProps> = ({
       extras: editExtraType ? Math.max(1, editingBall.extras || 1) : 0,
       isLegalDelivery: editExtraType !== 'WD' && editExtraType !== 'NB',
       isWicket: editIsWicket,
+      batterId: editBatterId || editingBall.batterId,
+      bowlerId: editBowlerId || editingBall.bowlerId,
       commentary: editCommentary.trim() || undefined,
     });
     setEditingBall(null);
@@ -295,13 +322,23 @@ export const ScoringDashboard: React.FC<ScoringDashboardProps> = ({
             )}
           </div>
 
-          <button
-            type="button"
-            onClick={onOpenCamera}
-            className="text-xs font-semibold text-[#4ADE80] hover:text-[#86EFAC] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-          >
-            Open Live Camera →
-          </button>
+          <div className="flex items-center gap-2.5 shrink-0">
+            <button
+              type="button"
+              disabled={busy || summary.isInningsComplete}
+              onClick={() => onAction('end_current_over')}
+              className="rounded-lg bg-[#19212E] border border-white/12 px-2.5 py-1 text-[11px] font-semibold text-[#FDE68A] hover:bg-[#222C3C] whitespace-nowrap cursor-pointer disabled:opacity-40"
+            >
+              End Over
+            </button>
+            <button
+              type="button"
+              onClick={onOpenCamera}
+              className="text-xs font-semibold text-[#4ADE80] hover:text-[#86EFAC] transition-colors whitespace-nowrap cursor-pointer"
+            >
+              Live Camera →
+            </button>
+          </div>
         </div>
 
         {/* Innings Complete / Match Complete CTA */}
@@ -360,74 +397,128 @@ export const ScoringDashboard: React.FC<ScoringDashboardProps> = ({
           <div className="lg:col-span-5 space-y-3">
             <div className="rounded-2xl bg-[#121720] border border-white/10 divide-y divide-white/8 overflow-hidden">
               {/* Striker */}
-              <button
-                type="button"
-                onClick={() => setShowBatterSheet('striker')}
-                className="w-full flex items-center justify-between gap-3 px-4 py-3 text-left hover:bg-white/[0.03] transition-colors cursor-pointer min-h-[56px]"
-              >
-                <div className="min-w-0">
-                  <div className="flex items-center gap-2">
-                    <span className="text-sm font-bold text-white truncate">
-                      {striker?.name ?? getPlayerName(battingTeam, inn?.strikerId ?? '')} *
-                    </span>
-                    <span className="text-[11px] text-[#4ADE80] font-semibold">Striker</span>
+              <div className="flex items-center gap-2 px-4 py-3 hover:bg-white/[0.03] transition-colors min-h-[56px]">
+                <button
+                  type="button"
+                  onClick={() => setShowBatterSheet('striker')}
+                  className="flex-1 min-w-0 flex items-center justify-between gap-3 text-left cursor-pointer"
+                >
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2">
+                      <span className="text-sm font-bold text-white truncate">
+                        {striker?.name ?? getPlayerName(battingTeam, inn?.strikerId ?? '')} *
+                      </span>
+                      <span className="text-[11px] text-[#4ADE80] font-semibold shrink-0">Striker</span>
+                    </div>
+                    <div className="text-xs text-[#8E9AAF] font-mono-num">
+                      {striker?.fours ?? 0} fours · {striker?.sixes ?? 0} sixes · SR {striker?.strikeRate ?? 0}
+                    </div>
                   </div>
-                  <div className="text-xs text-[#8E9AAF] font-mono-num">
-                    {striker?.fours ?? 0} fours · {striker?.sixes ?? 0} sixes · SR {striker?.strikeRate ?? 0}
+                  <div className="text-right font-mono-num shrink-0">
+                    <span className="text-xl font-bold text-white">{striker?.runs ?? 0}</span>
+                    <span className="text-xs text-[#8E9AAF] ml-1">({striker?.balls ?? 0})</span>
                   </div>
-                </div>
-                <div className="text-right font-mono-num shrink-0">
-                  <span className="text-xl font-bold text-white">{striker?.runs ?? 0}</span>
-                  <span className="text-xs text-[#8E9AAF] ml-1">({striker?.balls ?? 0})</span>
-                </div>
-              </button>
+                </button>
+                {battingTeam && inn?.strikerId && (
+                  <button
+                    type="button"
+                    aria-label="Rename striker"
+                    onClick={() =>
+                      setRenamingPlayer({
+                        teamId: battingTeam.id,
+                        playerId: inn.strikerId,
+                        name: striker?.name ?? getPlayerName(battingTeam, inn.strikerId),
+                      })
+                    }
+                    className="p-2 rounded-lg text-[#94A3B8] hover:text-[#FDE68A] hover:bg-white/5 cursor-pointer shrink-0"
+                  >
+                    <Pencil className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
 
               {/* Non-Striker */}
-              <button
-                type="button"
-                onClick={() => setShowBatterSheet('nonStriker')}
-                className="w-full flex items-center justify-between gap-3 px-4 py-3 text-left hover:bg-white/[0.03] transition-colors cursor-pointer min-h-[56px]"
-              >
-                <div className="min-w-0">
-                  <div className="text-sm font-semibold text-[#CBD5E1] truncate">
-                    {nonStriker?.name ?? getPlayerName(battingTeam, inn?.nonStrikerId ?? '')}
+              <div className="flex items-center gap-2 px-4 py-3 hover:bg-white/[0.03] transition-colors min-h-[56px]">
+                <button
+                  type="button"
+                  onClick={() => setShowBatterSheet('nonStriker')}
+                  className="flex-1 min-w-0 flex items-center justify-between gap-3 text-left cursor-pointer"
+                >
+                  <div className="min-w-0">
+                    <div className="text-sm font-semibold text-[#CBD5E1] truncate">
+                      {nonStriker?.name ?? getPlayerName(battingTeam, inn?.nonStrikerId ?? '')}
+                    </div>
+                    <div className="text-xs text-[#8E9AAF] font-mono-num">
+                      {nonStriker?.fours ?? 0} fours · {nonStriker?.sixes ?? 0} sixes · SR {nonStriker?.strikeRate ?? 0}
+                    </div>
                   </div>
-                  <div className="text-xs text-[#8E9AAF] font-mono-num">
-                    {nonStriker?.fours ?? 0} fours · {nonStriker?.sixes ?? 0} sixes · SR {nonStriker?.strikeRate ?? 0}
+                  <div className="text-right font-mono-num shrink-0">
+                    <span className="text-lg font-bold text-[#CBD5E1]">{nonStriker?.runs ?? 0}</span>
+                    <span className="text-xs text-[#8E9AAF] ml-1">({nonStriker?.balls ?? 0})</span>
                   </div>
-                </div>
-                <div className="text-right font-mono-num shrink-0">
-                  <span className="text-lg font-bold text-[#CBD5E1]">{nonStriker?.runs ?? 0}</span>
-                  <span className="text-xs text-[#8E9AAF] ml-1">({nonStriker?.balls ?? 0})</span>
-                </div>
-              </button>
+                </button>
+                {battingTeam && inn?.nonStrikerId && (
+                  <button
+                    type="button"
+                    aria-label="Rename non-striker"
+                    onClick={() =>
+                      setRenamingPlayer({
+                        teamId: battingTeam.id,
+                        playerId: inn.nonStrikerId,
+                        name: nonStriker?.name ?? getPlayerName(battingTeam, inn.nonStrikerId),
+                      })
+                    }
+                    className="p-2 rounded-lg text-[#94A3B8] hover:text-[#FDE68A] hover:bg-white/5 cursor-pointer shrink-0"
+                  >
+                    <Pencil className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
 
               {/* Current Bowler */}
-              <button
-                type="button"
-                onClick={() => setShowBowlerSheet(true)}
-                className="w-full flex items-center justify-between gap-3 px-4 py-3 text-left bg-[#151C27] hover:bg-[#1C2533] transition-colors cursor-pointer min-h-[56px]"
-              >
-                <div className="min-w-0">
-                  <div className="flex items-center gap-2">
-                    <span className="text-sm font-semibold text-[#FDE68A] truncate">
-                      {currentBowler?.name ?? getPlayerName(bowlingTeam, inn?.currentBowlerId ?? '')}
+              <div className="flex items-center gap-2 px-4 py-3 bg-[#151C27] hover:bg-[#1C2533] transition-colors min-h-[56px]">
+                <button
+                  type="button"
+                  onClick={() => setShowBowlerSheet(true)}
+                  className="flex-1 min-w-0 flex items-center justify-between gap-3 text-left cursor-pointer"
+                >
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2">
+                      <span className="text-sm font-semibold text-[#FDE68A] truncate">
+                        {currentBowler?.name ?? getPlayerName(bowlingTeam, inn?.currentBowlerId ?? '')}
+                      </span>
+                      <span className="text-[11px] text-[#8E9AAF] shrink-0">Bowler</span>
+                    </div>
+                    <div className="text-xs text-[#8E9AAF] font-mono-num">
+                      Tap to change · Econ {currentBowler?.economy ?? 0}
+                    </div>
+                  </div>
+                  <div className="text-right font-mono-num shrink-0">
+                    <span className="text-lg font-bold text-white">
+                      {currentBowler ? `${currentBowler.wickets}-${currentBowler.runs}` : '0-0'}
                     </span>
-                    <span className="text-[11px] text-[#8E9AAF]">Bowler</span>
+                    <span className="text-xs text-[#8E9AAF] ml-1">
+                      ({currentBowler?.oversDisplay ?? '0.0'})
+                    </span>
                   </div>
-                  <div className="text-xs text-[#8E9AAF] font-mono-num">
-                    Tap to change · Econ {currentBowler?.economy ?? 0}
-                  </div>
-                </div>
-                <div className="text-right font-mono-num shrink-0">
-                  <span className="text-lg font-bold text-white">
-                    {currentBowler ? `${currentBowler.wickets}-${currentBowler.runs}` : '0-0'}
-                  </span>
-                  <span className="text-xs text-[#8E9AAF] ml-1">
-                    ({currentBowler?.oversDisplay ?? '0.0'})
-                  </span>
-                </div>
-              </button>
+                </button>
+                {bowlingTeam && inn?.currentBowlerId && (
+                  <button
+                    type="button"
+                    aria-label="Rename bowler"
+                    onClick={() =>
+                      setRenamingPlayer({
+                        teamId: bowlingTeam.id,
+                        playerId: inn.currentBowlerId,
+                        name: currentBowler?.name ?? getPlayerName(bowlingTeam, inn.currentBowlerId),
+                      })
+                    }
+                    className="p-2 rounded-lg text-[#94A3B8] hover:text-[#FDE68A] hover:bg-white/5 cursor-pointer shrink-0"
+                  >
+                    <Pencil className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
             </div>
 
             {summary.needsNextBowler && (
@@ -827,7 +918,7 @@ export const ScoringDashboard: React.FC<ScoringDashboardProps> = ({
             )}
 
             <label className="block text-xs text-[#8E9AAF] space-y-1">
-              <span>Next Batter In</span>
+              <span>Next Batter In (Pick or Type New Name)</span>
               <select
                 value={nextBatterId}
                 onChange={(e) => setNextBatterId(e.target.value)}
@@ -840,6 +931,15 @@ export const ScoringDashboard: React.FC<ScoringDashboardProps> = ({
                   </option>
                 ))}
               </select>
+              <input
+                type="text"
+                inputMode="text"
+                maxLength={40}
+                value={newWicketBatterName}
+                onChange={(e) => setNewWicketBatterName(e.target.value)}
+                placeholder="Or type brand-new batter name..."
+                className="w-full rounded-xl bg-[#0A0D12] border border-amber-400/30 px-3 py-2 text-sm text-white placeholder-[#64748B]"
+              />
             </label>
 
             <button
@@ -868,32 +968,81 @@ export const ScoringDashboard: React.FC<ScoringDashboardProps> = ({
                 <X className="w-5 h-5" />
               </button>
             </div>
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                if (!bowlingTeam || !newPlayerName.trim()) return;
+                const created = await onSavePlayer(bowlingTeam.id, {
+                  name: newPlayerName.trim(),
+                  role: 'Bowler',
+                });
+                if (created) {
+                  await onAction('change_bowler', { bowlerId: created.id });
+                  setNewPlayerName('');
+                  setShowBowlerSheet(false);
+                }
+              }}
+              className="flex items-center gap-2"
+            >
+              <input
+                type="text"
+                inputMode="text"
+                maxLength={40}
+                value={newPlayerName}
+                onChange={(e) => setNewPlayerName(e.target.value)}
+                placeholder="Type new bowler name..."
+                className="flex-1 rounded-xl bg-[#0A0D12] border border-amber-400/30 px-3 py-2 text-sm text-white placeholder-[#64748B]"
+              />
+              <button
+                type="submit"
+                disabled={!newPlayerName.trim()}
+                className="px-3 py-2 rounded-xl bg-[#16A34A] text-white text-xs font-bold disabled:opacity-40 cursor-pointer shrink-0 min-h-[40px]"
+              >
+                + Add
+              </button>
+            </form>
             <div className="space-y-1.5">
               {(bowlingTeam?.players ?? []).map((p) => {
                 const stats = summary.bowlers.find((b) => b.playerId === p.id);
                 const isCurrent = p.id === inn?.currentBowlerId;
                 return (
-                  <button
+                  <div
                     key={p.id}
-                    type="button"
-                    onClick={async () => {
-                      await onAction('change_bowler', { bowlerId: p.id });
-                      setShowBowlerSheet(false);
-                    }}
-                    className={`w-full flex items-center justify-between px-4 py-3 rounded-xl border text-left transition-colors cursor-pointer min-h-[52px] ${
+                    className={`flex items-center gap-1.5 rounded-xl border pr-2 ${
                       isCurrent
                         ? 'bg-[#16A34A]/20 border-[#22C55E]/50 text-white'
-                        : 'bg-[#19212E] border-white/8 text-[#CBD5E1] hover:bg-[#222C3C]'
+                        : 'bg-[#19212E] border-white/8 text-[#CBD5E1]'
                     }`}
                   >
-                    <div>
-                      <div className="text-sm font-semibold">{p.name}</div>
-                      <div className="text-[11px] text-[#8E9AAF]">{p.role}{p.bowlingStyle ? ` · ${p.bowlingStyle}` : ''}</div>
-                    </div>
-                    <div className="text-xs font-mono-num text-[#FDE68A]">
-                      {stats ? `${stats.oversDisplay} ov · ${stats.wickets}-${stats.runs}` : '0.0 ov'}
-                    </div>
-                  </button>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        await onAction('change_bowler', { bowlerId: p.id });
+                        setShowBowlerSheet(false);
+                      }}
+                      className="flex-1 flex items-center justify-between px-4 py-3 text-left cursor-pointer min-h-[52px]"
+                    >
+                      <div>
+                        <div className="text-sm font-semibold">{p.name}</div>
+                        <div className="text-[11px] text-[#8E9AAF]">{p.role}{p.bowlingStyle ? ` · ${p.bowlingStyle}` : ''}</div>
+                      </div>
+                      <div className="text-xs font-mono-num text-[#FDE68A]">
+                        {stats ? `${stats.oversDisplay} ov · ${stats.wickets}-${stats.runs}` : '0.0 ov'}
+                      </div>
+                    </button>
+                    {bowlingTeam && (
+                      <button
+                        type="button"
+                        aria-label={`Rename ${p.name}`}
+                        onClick={() =>
+                          setRenamingPlayer({ teamId: bowlingTeam.id, playerId: p.id, name: p.name })
+                        }
+                        className="p-2 rounded-lg text-[#94A3B8] hover:text-[#FDE68A] hover:bg-white/10 cursor-pointer shrink-0"
+                      >
+                        <Pencil className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
                 );
               })}
             </div>
@@ -904,7 +1053,7 @@ export const ScoringDashboard: React.FC<ScoringDashboardProps> = ({
       {/* BATTER PICKER */}
       {showBatterSheet && (
         <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/75 backdrop-blur-sm">
-          <div className="w-full sm:max-w-md rounded-t-3xl sm:rounded-2xl bg-[#121720] border border-white/10 p-5 space-y-3 max-h-[80vh] overflow-y-auto">
+          <div className="w-full sm:max-w-md rounded-t-3xl sm:rounded-2xl bg-[#121720] border border-white/10 p-5 space-y-3 max-h-[85vh] overflow-y-auto">
             <div className="flex items-center justify-between">
               <h3 className="font-display text-2xl font-bold text-white">
                 Select {showBatterSheet === 'striker' ? 'Striker' : 'Non-Striker'}
@@ -917,33 +1066,125 @@ export const ScoringDashboard: React.FC<ScoringDashboardProps> = ({
                 <X className="w-5 h-5" />
               </button>
             </div>
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                if (!battingTeam || !newPlayerName.trim()) return;
+                const created = await onSavePlayer(battingTeam.id, {
+                  name: newPlayerName.trim(),
+                  role: 'Batter',
+                });
+                if (created) {
+                  await onAction('select_batter', { slot: showBatterSheet, batterId: created.id });
+                  setNewPlayerName('');
+                  setShowBatterSheet(null);
+                }
+              }}
+              className="flex items-center gap-2"
+            >
+              <input
+                type="text"
+                inputMode="text"
+                maxLength={40}
+                value={newPlayerName}
+                onChange={(e) => setNewPlayerName(e.target.value)}
+                placeholder="Type new batter name..."
+                className="flex-1 rounded-xl bg-[#0A0D12] border border-amber-400/30 px-3 py-2 text-sm text-white placeholder-[#64748B]"
+              />
+              <button
+                type="submit"
+                disabled={!newPlayerName.trim()}
+                className="px-3 py-2 rounded-xl bg-[#16A34A] text-white text-xs font-bold disabled:opacity-40 cursor-pointer shrink-0 min-h-[40px]"
+              >
+                + Add
+              </button>
+            </form>
             <div className="space-y-1.5">
               {(battingTeam?.players ?? [])
                 .filter((p) => !dismissedIds.has(p.id))
                 .map((p) => {
                   const stats = summary.batters.find((b) => b.playerId === p.id);
                   return (
-                    <button
+                    <div
                       key={p.id}
-                      type="button"
-                      onClick={async () => {
-                        await onAction('select_batter', { slot: showBatterSheet, batterId: p.id });
-                        setShowBatterSheet(null);
-                      }}
-                      className="w-full flex items-center justify-between px-4 py-3 rounded-xl bg-[#19212E] border border-white/8 text-left hover:bg-[#222C3C] transition-colors cursor-pointer min-h-[52px]"
+                      className="flex items-center gap-1.5 rounded-xl bg-[#19212E] border border-white/8 pr-2"
                     >
-                      <div>
-                        <div className="text-sm font-semibold text-white">{p.name}</div>
-                        <div className="text-[11px] text-[#8E9AAF]">{p.role}</div>
-                      </div>
-                      <div className="text-xs font-mono-num text-[#CBD5E1]">
-                        {stats ? `${stats.runs}(${stats.balls})` : 'Yet to bat'}
-                      </div>
-                    </button>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          await onAction('select_batter', { slot: showBatterSheet, batterId: p.id });
+                          setShowBatterSheet(null);
+                        }}
+                        className="flex-1 flex items-center justify-between px-4 py-3 text-left hover:bg-white/[0.03] cursor-pointer min-h-[52px]"
+                      >
+                        <div>
+                          <div className="text-sm font-semibold text-white">{p.name}</div>
+                          <div className="text-[11px] text-[#8E9AAF]">{p.role}</div>
+                        </div>
+                        <div className="text-xs font-mono-num text-[#CBD5E1]">
+                          {stats ? `${stats.runs}(${stats.balls})` : 'Yet to bat'}
+                        </div>
+                      </button>
+                      {battingTeam && (
+                        <button
+                          type="button"
+                          aria-label={`Rename ${p.name}`}
+                          onClick={() =>
+                            setRenamingPlayer({ teamId: battingTeam.id, playerId: p.id, name: p.name })
+                          }
+                          className="p-2 rounded-lg text-[#94A3B8] hover:text-[#FDE68A] hover:bg-white/10 cursor-pointer shrink-0"
+                        >
+                          <Pencil className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
                   );
                 })}
             </div>
           </div>
+        </div>
+      )}
+
+      {/* INLINE PLAYER RENAME MODAL */}
+      {renamingPlayer && (
+        <div className="fixed inset-0 z-[60] flex items-end sm:items-center justify-center bg-black/80 backdrop-blur-sm">
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              if (!renamingPlayer.name.trim()) return;
+              await onSavePlayer(renamingPlayer.teamId, {
+                playerId: renamingPlayer.playerId,
+                name: renamingPlayer.name.trim(),
+              });
+              setRenamingPlayer(null);
+            }}
+            className="w-full sm:max-w-sm rounded-t-3xl sm:rounded-2xl bg-[#121720] border border-white/15 p-5 space-y-3.5"
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="font-display text-2xl font-bold text-white">Rename Player</h3>
+              <button type="button" onClick={() => setRenamingPlayer(null)} className="p-2 text-[#8E9AAF] hover:text-white cursor-pointer">
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <input
+              type="text"
+              autoFocus
+              required
+              maxLength={40}
+              value={renamingPlayer.name}
+              onChange={(e) => setRenamingPlayer({ ...renamingPlayer, name: e.target.value })}
+              placeholder="Type player name (Hindi / English)..."
+              className="w-full rounded-xl bg-[#0A0D12] border border-amber-400/35 px-3 py-2.5 text-sm text-white"
+            />
+            <div className="flex gap-2">
+              <button type="button" onClick={() => setRenamingPlayer(null)} className="flex-1 py-3 rounded-xl bg-[#19212E] text-sm font-semibold text-[#CBD5E1] cursor-pointer">
+                Cancel
+              </button>
+              <button type="submit" className="flex-1 py-3 rounded-xl bg-[#16A34A] text-sm font-bold text-white cursor-pointer">
+                Save Name
+              </button>
+            </div>
+          </form>
         </div>
       )}
 
@@ -993,6 +1234,33 @@ export const ScoringDashboard: React.FC<ScoringDashboardProps> = ({
                 <option value="LB">Leg Bye (LB)</option>
               </select>
             </label>
+
+            <div className="grid grid-cols-2 gap-2.5">
+              <label className="block text-xs text-[#8E9AAF] space-y-1">
+                <span>Batter</span>
+                <select
+                  value={editBatterId}
+                  onChange={(e) => setEditBatterId(e.target.value)}
+                  className="w-full rounded-xl bg-[#19212E] border border-white/10 px-2.5 py-2 text-xs text-white"
+                >
+                  {(battingTeam?.players ?? []).map((p) => (
+                    <option key={p.id} value={p.id}>{p.name}</option>
+                  ))}
+                </select>
+              </label>
+              <label className="block text-xs text-[#8E9AAF] space-y-1">
+                <span>Bowler</span>
+                <select
+                  value={editBowlerId}
+                  onChange={(e) => setEditBowlerId(e.target.value)}
+                  className="w-full rounded-xl bg-[#19212E] border border-white/10 px-2.5 py-2 text-xs text-white"
+                >
+                  {(bowlingTeam?.players ?? []).map((p) => (
+                    <option key={p.id} value={p.id}>{p.name}</option>
+                  ))}
+                </select>
+              </label>
+            </div>
 
             <label className="block text-xs text-[#8E9AAF] space-y-1">
               <span>Commentary / Note (optional)</span>

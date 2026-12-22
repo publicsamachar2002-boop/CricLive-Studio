@@ -256,6 +256,29 @@ export function applyLocalAction(
       match.oversPerInnings = nextOvers;
       if (inn) inn.maxOvers = nextOvers;
     }
+  } else if (action === 'end_current_over' && inn) {
+    const curSummary = computeInningsSummary(match, match.currentInningsIndex, tMap);
+    const rem = curSummary.legalBalls % 6;
+    const padCount = rem === 0 ? 0 : 6 - rem;
+    for (let i = 0; i < padCount; i += 1) {
+      match.balls.push({
+        id: uid('ball'),
+        inningsIndex: match.currentInningsIndex,
+        sequence: match.balls.length + 1,
+        batterId: inn.strikerId,
+        nonStrikerId: inn.nonStrikerId,
+        bowlerId: inn.currentBowlerId,
+        runsOffBat: 0,
+        extras: 0,
+        isLegalDelivery: true,
+        isWicket: false,
+        commentary: 'Over ended',
+        timestamp: new Date().toISOString(),
+      });
+    }
+    const tmp = inn.strikerId;
+    inn.strikerId = inn.nonStrikerId;
+    inn.nonStrikerId = tmp;
   } else if (action === 'trigger_graphic' && data.graphic && typeof data.graphic === 'object') {
     const g = data.graphic as Omit<BroadcastGraphicEvent, 'id' | 'timestamp'>;
     graphic = { ...g, id: uid('gfx'), timestamp: Date.now() };
@@ -371,6 +394,9 @@ export function applyLocalStreamPatch(
     platform?: StreamSession['platform'];
     destinationLabel?: string;
     hasStreamKey?: boolean;
+    youtubeUrl?: string;
+    rtmpStatus?: StreamSession['rtmpStatus'];
+    rtmpError?: string;
     overlay?: Partial<StreamOverlaySettings>;
   }
 ) {
@@ -395,6 +421,9 @@ export function applyLocalStreamPatch(
     ...(patch.platform ? { platform: patch.platform } : {}),
     ...(patch.destinationLabel ? { destinationLabel: patch.destinationLabel } : {}),
     ...(patch.hasStreamKey !== undefined ? { rtmpConfigured: patch.hasStreamKey } : {}),
+    ...(patch.youtubeUrl !== undefined ? { youtubeUrl: patch.youtubeUrl || undefined } : {}),
+    ...(patch.rtmpStatus !== undefined ? { rtmpStatus: patch.rtmpStatus } : {}),
+    ...(patch.rtmpError !== undefined ? { rtmpError: patch.rtmpError || undefined } : {}),
     ...(patch.isLive !== undefined
       ? {
           isLive: patch.isLive,

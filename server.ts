@@ -3,9 +3,11 @@ import http from 'http';
 import fs from 'fs';
 import path from 'path';
 import crypto from 'crypto';
+import { spawn, type ChildProcessWithoutNullStreams } from 'child_process';
 import { fileURLToPath } from 'url';
 import dotenv from 'dotenv';
 import { WebSocketServer, WebSocket } from 'ws';
+import { parseYouTubeUrl } from './src/shared/youtube.ts';
 import type {
   AuthUser,
   BallEvent,
@@ -240,7 +242,229 @@ app.use((_req, res, next) => {
 });
 
 const server = http.createServer(app);
-const wss = new WebSocketServer({ server, path: '/ws' });
+const wss = new WebSocketServer({ noServer: true });
+const rtmpWss = new WebSocketServer({ noServer: true });
+
+const ALLOWED_RTMP_HOSTS = new Set<string>([
+  'a.rtmp.youtube.com',
+  'b.rtmp.youtube.com',
+  'x.rtmp.youtube.com',
+  'live-api-s.facebook.com',
+  ...(process.env.ALLOWED_RTMP_HOSTS
+    ? process.env.ALLOWED_RTMP_HOSTS.split(',').map((h) => h.trim().toLowerCase()).filter(Boolean)
+    : []),
+]);
+
+function buildValidatedRtmpTarget(rtmpUrlRaw: unknown, streamKeyRaw: unknown): string | null {
+  if (typeof rtmpUrlRaw !== 'string' || typeof streamKeyRaw !== 'string') return null;
+  const key = streamKeyRaw.trim();
+  if (!/^[A-Za-z0-9._-]{4,120}$/.test(key)) return null;
+  let parsed: URL;
+  try {
+    parsed = new URL(rtmpUrlRaw.trim());
+  } catch {
+    return null;
+  }
+  if (parsed.protocol !== 'rtmp:' && parsed.protocol !== 'rtmps:') return null;
+  const host = parsed.hostname.toLowerCase();
+  if (!ALLOWED_RTMP_HOSTS.has(host)) return null;
+  const basePath = parsed.pathname.replace(/\/+$/, '');
+  const portPart = parsed.port ? `:${parsed.port}` : '';
+  return `${parsed.protocol}//${host}${portPart}${basePath}/${key}`;
+}
+
+server.on('upgrade', (request, socket, head) => {
+  const pathname = (request.url ?? '').split('?')[0];
+  if (pathname === '/ws') {
+    wss.handleUpgrade(request, socket, head, (ws) => {
+      wss.emit('connection', ws, request);
+    });
+  } else if (pathname === '/ws/rtmp') {
+    rtmpWss.handleUpgrade(request, socket, head, (ws) => {
+      rtmpWss.emit('connection', ws, request);
+    });
+  } else {
+    socket.destroy();
+  }
+});
+
+// Binary WebSocket -> FFmpeg -> YouTube/Facebook RTMP relay (stream key stays in memory only)
+rtmpWss.on('connection', (ws) => {
+  let ffmpegProc: ChildProcessWithoutNullStreams | null = null;
+  let activeMatchId: string | null = null;
+  let started = false;
+
+  const stopRelay = (nextStatus: 'idle' | 'error' = 'idle', errorMsg?: string) => {
+    if (ffmpegProc) {
+      try {
+        ffmpegProc.stdin.end();
+      } catch {
+        // ignore broken pipe
+      }
+      try {
+        ffmpegProc.kill('SIGTERM');
+      } catch {
+        // ignore already exited
+      }
+      ffmpegProc = null;
+    }
+    started = false;
+    if (activeMatchId) {
+      const session = ensureStreamSession(activeMatchId);
+      session.rtmpStatus = nextStatus;
+      session.rtmpError = errorMsg;
+      if (nextStatus !== 'idle') {
+        activeRtmpRelays.delete(activeMatchId);
+      }
+      broadcastToRoom(activeMatchId, 'stream:status', session);
+    }
+  };
+
+  ws.on('message', (data, isBinary) => {
+    if (!isBinary) {
+      try {
+        const msg = JSON.parse(String(data)) as {
+          type?: string;
+          matchId?: string;
+          rtmpUrl?: string;
+          streamKey?: string;
+        };
+        if (msg.type === 'start') {
+          if (started) return;
+          const matchId = sanitizeText(msg.matchId, 80);
+          if (!matchId || !db.matches.some((m) => m.id === matchId)) {
+            ws.send(JSON.stringify({ type: 'error', message: 'Valid match is required.' }));
+            return;
+          }
+          const target = buildValidatedRtmpTarget(msg.rtmpUrl, msg.streamKey);
+          if (!target) {
+            ws.send(
+              JSON.stringify({
+                type: 'error',
+                message: 'Invalid RTMP server or stream key. Use YouTube Live (rtmps://a.rtmp.youtube.com/live2) and a valid stream key.',
+              })
+            );
+            return;
+          }
+          activeMatchId = matchId;
+          const session = ensureStreamSession(matchId);
+          session.rtmpStatus = 'connecting';
+          session.rtmpError = undefined;
+          session.rtmpConfigured = true;
+          broadcastToRoom(matchId, 'stream:status', session);
+
+          // Spawn FFmpeg directly without shell interpolation
+          const proc = spawn(
+            'ffmpeg',
+            [
+              '-loglevel', 'warning',
+              '-fflags', 'nobuffer',
+              '-i', 'pipe:0',
+              '-c:v', 'libx264',
+              '-preset', 'veryfast',
+              '-tune', 'zerolatency',
+              '-b:v', '2500k',
+              '-maxrate', '2500k',
+              '-bufsize', '5000k',
+              '-pix_fmt', 'yuv420p',
+              '-g', '60',
+              '-c:a', 'aac',
+              '-b:a', '128k',
+              '-ar', '44100',
+              '-f', 'flv',
+              target,
+            ],
+            { shell: false }
+          );
+
+          ffmpegProc = proc;
+          started = true;
+
+          // Mark live once FFmpeg stays open and receives initial packets
+          let announcedLive = false;
+          let stderrTail = '';
+
+          const rawKey = typeof msg.streamKey === 'string' ? msg.streamKey.trim() : '';
+          proc.stderr.on('data', (chunk: Buffer) => {
+            const text = chunk.toString('utf8');
+            const redacted = rawKey
+              ? text.split(rawKey).join('***')
+              : text;
+            stderrTail = (stderrTail + redacted.replace(/\/(live2|rtmp)\/[^\s'"]+/g, '/$1/***')).slice(-240);
+          });
+
+          proc.on('error', () => {
+            stopRelay('error', 'FFmpeg unavailable on server.');
+            if (ws.readyState === WebSocket.OPEN) {
+              ws.send(JSON.stringify({ type: 'error', message: 'FFmpeg is not available on this server.' }));
+            }
+          });
+
+          proc.on('close', (code) => {
+            if (ffmpegProc === proc) {
+              ffmpegProc = null;
+              started = false;
+              const failed = code !== 0 && code !== null;
+              if (activeMatchId) {
+                const s = ensureStreamSession(activeMatchId);
+                s.rtmpStatus = failed ? 'error' : 'idle';
+                s.rtmpError = failed ? 'Stream relay ended — verify your YouTube stream key and network.' : undefined;
+                if (failed) {
+                  s.isLive = false;
+                  s.startedAt = undefined;
+                }
+                broadcastToRoom(activeMatchId, 'stream:status', s);
+              }
+              if (ws.readyState === WebSocket.OPEN) {
+                ws.send(
+                  JSON.stringify({
+                    type: failed ? 'error' : 'stopped',
+                    message: failed
+                      ? stderrTail.trim() || 'YouTube closed the RTMP connection. Verify your stream key.'
+                      : 'Stream stopped.',
+                  })
+                );
+              }
+            }
+          });
+
+          session.isLive = true;
+          session.startedAt = new Date().toISOString();
+          activeRtmpRelays.set(matchId, {
+            platform: session.platform,
+            hasKey: true,
+            connectedAt: session.startedAt,
+          });
+          if (!announcedLive) {
+            announcedLive = true;
+            session.rtmpStatus = 'live';
+            broadcastToRoom(matchId, 'stream:status', session);
+            ws.send(JSON.stringify({ type: 'status', status: 'live', message: 'Streaming live to YouTube RTMP!' }));
+          }
+        } else if (msg.type === 'stop') {
+          stopRelay('idle');
+          if (ws.readyState === WebSocket.OPEN) {
+            ws.send(JSON.stringify({ type: 'stopped', message: 'Stream stopped.' }));
+          }
+        }
+      } catch {
+        // Ignore malformed control frames
+      }
+      return;
+    }
+
+    if (ffmpegProc && ffmpegProc.stdin.writable) {
+      try {
+        ffmpegProc.stdin.write(data as Buffer);
+      } catch {
+        stopRelay('error', 'Video pipe interrupted.');
+      }
+    }
+  });
+
+  ws.on('close', () => stopRelay('idle'));
+  ws.on('error', () => stopRelay('error', 'Relay socket error.'));
+});
 
 interface WsClientMeta {
   matchId: string;
@@ -438,6 +662,20 @@ app.put('/api/teams/:id', (req, res) => {
   }
 
   saveDatabase();
+  // Broadcast updated player/team names to all active viewers & studio tabs immediately
+  for (const m of db.matches) {
+    if (m.teamAId === team.id || m.teamBId === team.id) {
+      broadcastToRoom(m.id, 'match:init', {
+        match: m,
+        teams: db.teams,
+        highlights: db.highlights.filter((h) => h.matchId === m.id),
+        streamSession: {
+          ...ensureStreamSession(m.id),
+          viewerCount: getRoomViewerCount(m.id),
+        },
+      });
+    }
+  }
   res.json(team);
 });
 
@@ -779,6 +1017,12 @@ app.put('/api/matches/:id/ball/:ballId', (req, res) => {
   if (req.body?.commentary !== undefined) {
     ball.commentary = sanitizeText(req.body.commentary, 140) || undefined;
   }
+  if (typeof req.body?.batterId === 'string' && req.body.batterId.trim()) {
+    ball.batterId = sanitizeText(req.body.batterId, 60);
+  }
+  if (typeof req.body?.bowlerId === 'string' && req.body.bowlerId.trim()) {
+    ball.bowlerId = sanitizeText(req.body.bowlerId, 60);
+  }
 
   match.updatedAt = new Date().toISOString();
   saveDatabase();
@@ -898,6 +1142,41 @@ app.post('/api/matches/:id/action', (req, res) => {
         const nextOvers = Math.max(1, Math.min(90, Math.floor(Number(req.body.oversPerInnings) || match.oversPerInnings)));
         match.oversPerInnings = nextOvers;
         if (inn) inn.maxOvers = nextOvers;
+      }
+      break;
+    }
+    case 'end_current_over': {
+      if (inn) {
+        const curSummary = computeInningsSummary(match, match.currentInningsIndex, tMap);
+        const rem = curSummary.legalBalls % 6;
+        const padCount = rem === 0 ? 0 : 6 - rem;
+        for (let i = 0; i < padCount; i += 1) {
+          match.balls.push({
+            id: safeId('ball'),
+            inningsIndex: match.currentInningsIndex,
+            sequence: match.balls.length + 1,
+            batterId: inn.strikerId,
+            nonStrikerId: inn.nonStrikerId,
+            bowlerId: inn.currentBowlerId,
+            runsOffBat: 0,
+            extras: 0,
+            isLegalDelivery: true,
+            isWicket: false,
+            commentary: 'Over ended',
+            timestamp: new Date().toISOString(),
+          });
+        }
+        const tmp = inn.strikerId;
+        inn.strikerId = inn.nonStrikerId;
+        inn.nonStrikerId = tmp;
+        graphic = {
+          id: safeId('gfx'),
+          type: 'OVER_COMPLETE',
+          headline: `OVER ${Math.floor((curSummary.legalBalls + padCount) / 6)} COMPLETE`,
+          subline: `${tMap[inn.battingTeamId]?.shortName ?? ''} ${curSummary.totalRuns}/${curSummary.wickets}`,
+          accent: 'slate',
+          timestamp: Date.now(),
+        };
       }
       break;
     }
@@ -1033,7 +1312,15 @@ app.post('/api/stream/session', (req, res) => {
     session.platform = req.body.platform;
   }
   if (typeof req.body?.destinationLabel === 'string') {
-    session.destinationLabel = sanitizeText(req.body.destinationLabel, 40) || session.destinationLabel;
+    session.destinationLabel = sanitizeText(req.body.destinationLabel, 48) || session.destinationLabel;
+  }
+  if (req.body?.youtubeUrl !== undefined) {
+    if (typeof req.body.youtubeUrl === 'string' && req.body.youtubeUrl.trim()) {
+      const parsedYt = parseYouTubeUrl(req.body.youtubeUrl);
+      session.youtubeUrl = parsedYt?.cleanUrl;
+    } else {
+      session.youtubeUrl = undefined;
+    }
   }
   if (req.body?.overlay && typeof req.body.overlay === 'object') {
     const ov = req.body.overlay as Partial<StreamOverlaySettings>;

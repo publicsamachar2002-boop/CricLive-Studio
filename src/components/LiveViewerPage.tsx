@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { ArrowLeft, Eye } from 'lucide-react';
+import { ArrowLeft, ExternalLink, Eye, Youtube } from 'lucide-react';
 import type {
   BroadcastGraphicEvent,
   HighlightClip,
@@ -9,6 +9,7 @@ import type {
 } from '../shared/types.ts';
 import { computeInningsSummary } from '../shared/scoringEngine.ts';
 import { DEFAULT_THUMBNAILS } from '../shared/seedData.ts';
+import { parseYouTubeUrl } from '../shared/youtube.ts';
 import { useMatchSocket } from '../hooks/useMatchSocket.ts';
 import { BroadcastGraphicOverlay, BroadcastScorebug } from './BroadcastScorebug.tsx';
 import { AnalyticsCharts } from './AnalyticsCharts.tsx';
@@ -102,30 +103,74 @@ export const LiveViewerPage: React.FC<LiveViewerPageProps> = ({ matchId, onExit 
       </header>
 
       <main className="max-w-5xl mx-auto p-4 sm:p-6 space-y-6">
-        {/* Broadcast Hero Frame */}
-        <div className="relative aspect-video rounded-2xl overflow-hidden border border-white/15 bg-[#0A0D12] shadow-2xl">
-          <img
-            src={DEFAULT_THUMBNAILS.ground}
-            alt={match.title}
-            referrerPolicy="no-referrer"
-            className="w-full h-full object-cover"
-          />
-          <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/20 to-black/30" />
-          <div className="absolute top-3 left-3 flex items-center gap-2">
-            <span className={`px-2.5 py-1 rounded-lg text-[11px] font-bold text-white ${streamSession.isLive ? 'bg-[#DC2626]' : 'bg-black/65 border border-white/15'}`}>
-              {streamSession.isLive ? 'LIVE BROADCAST' : status === 'connected' ? 'LIVE SCORECARD' : 'SYNCING'}
-            </span>
-          </div>
-          <BroadcastGraphicOverlay graphic={graphic} />
-          <div className="absolute bottom-3 left-3 right-3">
-            <BroadcastScorebug
-              match={match}
-              summary={summary}
-              teamsById={teamsById}
-              overlay={streamSession.overlay}
-            />
-          </div>
-        </div>
+        {/* Broadcast Hero Frame (Embeds live YouTube stream when connected!) */}
+        {(() => {
+          const ytParsed = streamSession.youtubeUrl ? parseYouTubeUrl(streamSession.youtubeUrl) : null;
+          return (
+            <div className="space-y-3">
+              <div className="relative aspect-video rounded-2xl overflow-hidden border border-white/15 bg-[#0A0D12] shadow-2xl">
+                {ytParsed?.embedUrl ? (
+                  <iframe
+                    src={ytParsed.embedUrl}
+                    title={`${match.title} YouTube Live`}
+                    className="w-full h-full border-0"
+                    allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
+                    allowFullScreen
+                    referrerPolicy="strict-origin-when-cross-origin"
+                  />
+                ) : (
+                  <>
+                    <img
+                      src={DEFAULT_THUMBNAILS.ground}
+                      alt={match.title}
+                      referrerPolicy="no-referrer"
+                      className="w-full h-full object-cover"
+                    />
+                    <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/20 to-black/30" />
+                    <div className="absolute top-3 left-3 flex items-center gap-2">
+                      <span className={`px-2.5 py-1 rounded-lg text-[11px] font-bold text-white ${streamSession.isLive ? 'bg-[#DC2626]' : 'bg-black/65 border border-white/15'}`}>
+                        {streamSession.isLive ? 'LIVE BROADCAST' : status === 'connected' ? 'LIVE SCORECARD' : 'SYNCING'}
+                      </span>
+                    </div>
+                  </>
+                )}
+                <BroadcastGraphicOverlay graphic={graphic} />
+                {!ytParsed?.embedUrl && (
+                  <div className="absolute bottom-3 left-3 right-3">
+                    <BroadcastScorebug
+                      match={match}
+                      summary={summary}
+                      teamsById={teamsById}
+                      overlay={streamSession.overlay}
+                    />
+                  </div>
+                )}
+              </div>
+
+              {ytParsed?.embedUrl && (
+                <BroadcastScorebug
+                  match={match}
+                  summary={summary}
+                  teamsById={teamsById}
+                  overlay={streamSession.overlay}
+                />
+              )}
+
+              {ytParsed && (
+                <a
+                  href={ytParsed.cleanUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-[#DC2626] hover:bg-[#B91C1C] text-xs font-bold text-white transition-colors"
+                >
+                  <Youtube className="w-4 h-4" />
+                  <span>{ytParsed.isChannel ? 'Watch on YouTube Channel' : 'Open Stream on YouTube'}</span>
+                  <ExternalLink className="w-3.5 h-3.5" />
+                </a>
+              )}
+            </div>
+          );
+        })()}
 
         {/* Analytics */}
         <AnalyticsCharts match={match} teamsById={teamsById} activeSummary={summary} />
