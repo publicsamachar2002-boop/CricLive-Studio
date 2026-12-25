@@ -55,16 +55,16 @@ export function AdSlotBanner({ variant = 'banner', className = '' }: AdSlotBanne
 
   return (
     <aside
-      aria-label="Sponsored advertisement slot"
-      className={`rounded-2xl bg-[#0F141D] border border-white/10 overflow-hidden ${
+      aria-label="Sponsored slot"
+      className={`studio-card rounded-2xl overflow-hidden ${
         isSidebar ? 'p-3.5' : 'px-3.5 py-2.5'
       } ${className}`}
     >
       <div className="flex items-center justify-between gap-2 mb-2">
-        <span className="text-[10px] font-semibold uppercase tracking-wider text-[#64748B]">
-          Ad · विज्ञापन
+        <span className="text-[10px] font-semibold tracking-wide text-[#64748B]">
+          Sponsored
         </span>
-        <span className="text-[10px] text-[#475569]">
+        <span className="text-[10px] text-[#475569] font-mono-num">
           {isSidebar ? '300×250' : 'Banner'}
         </span>
       </div>
@@ -81,16 +81,16 @@ export function AdSlotBanner({ variant = 'banner', className = '' }: AdSlotBanne
         </div>
       ) : (
         <div
-          className={`rounded-xl border border-dashed border-white/12 bg-[#0A0D12]/60 flex flex-col items-center justify-center text-center px-3 ${
-            isSidebar ? 'min-h-[240px] gap-2.5' : 'min-h-[64px] py-2.5 gap-1'
+          className={`studio-inset rounded-xl flex flex-col items-center justify-center text-center px-3 ${
+            isSidebar ? 'min-h-[236px] gap-2' : 'min-h-[60px] py-2 gap-1'
           }`}
         >
-          <div className="flex items-center gap-1.5 text-[#94A3B8]">
-            <Megaphone className="w-4 h-4 shrink-0 text-[#475569]" />
-            <span className="text-xs font-semibold">Ad Slot Ready</span>
+          <div className="flex items-center gap-1.5 text-[#7C8BA1]">
+            <Megaphone className="w-3.5 h-3.5 shrink-0" />
+            <span className="text-xs font-semibold">Partner Space</span>
           </div>
-          <p className="text-[11px] leading-snug text-[#64748B] max-w-[210px]">
-            AdSense / AdMob प्लेसहोल्डर — अप्रूवल के बाद यहाँ विज्ञापन दिखेगा
+          <p className="text-[11px] leading-snug text-[#5C6B82] max-w-[200px]">
+            Ready for sponsor &amp; partner campaigns
           </p>
         </div>
       )}

@@ -295,6 +295,7 @@ export function applyLocalCreateTeam(
     name: string;
     shortName: string;
     accentColor: string;
+    flag?: string;
     city?: string;
     players: Array<Omit<Player, 'id'>>;
   }
@@ -305,6 +306,7 @@ export function applyLocalCreateTeam(
     name: payload.name,
     shortName: payload.shortName,
     accentColor: payload.accentColor,
+    flag: payload.flag || undefined,
     city: payload.city,
     players: payload.players.map((p) => ({ ...p, id: uid('p') })),
     createdAt: new Date().toISOString(),
@@ -395,6 +397,7 @@ export function applyLocalStreamPatch(
     destinationLabel?: string;
     hasStreamKey?: boolean;
     youtubeUrl?: string;
+    facebookUrl?: string;
     rtmpStatus?: StreamSession['rtmpStatus'];
     rtmpError?: string;
     overlay?: Partial<StreamOverlaySettings>;
@@ -422,6 +425,7 @@ export function applyLocalStreamPatch(
     ...(patch.destinationLabel ? { destinationLabel: patch.destinationLabel } : {}),
     ...(patch.hasStreamKey !== undefined ? { rtmpConfigured: patch.hasStreamKey } : {}),
     ...(patch.youtubeUrl !== undefined ? { youtubeUrl: patch.youtubeUrl || undefined } : {}),
+    ...(patch.facebookUrl !== undefined ? { facebookUrl: patch.facebookUrl || undefined } : {}),
     ...(patch.rtmpStatus !== undefined ? { rtmpStatus: patch.rtmpStatus } : {}),
     ...(patch.rtmpError !== undefined ? { rtmpError: patch.rtmpError || undefined } : {}),
     ...(patch.isLive !== undefined

@@ -27,7 +27,14 @@ export type BroadcastGraphicType =
   | 'OVER_COMPLETE'
   | 'DRINKS'
   | 'TIMEOUT'
-  | 'INNINGS_BREAK';
+  | 'INNINGS_BREAK'
+  | 'DRS_REVIEW'
+  | 'THIRD_UMPIRE'
+  | 'HAT_TRICK'
+  | 'SUPER_OVER'
+  | 'RAIN_DELAY'
+  | 'POWERPLAY'
+  | 'MILESTONE';
 
 export interface Player {
   id: string;
@@ -44,6 +51,7 @@ export interface Team {
   name: string;
   shortName: string;
   accentColor: string;
+  flag?: string;
   city?: string;
   players: Player[];
   createdAt: string;
@@ -109,12 +117,17 @@ export interface BroadcastGraphicEvent {
   timestamp: number;
 }
 
+export type ScorecardSize = 'md' | 'lg' | 'xl';
+
 export interface StreamOverlaySettings {
   showScorebug: boolean;
   showTicker: boolean;
   showPartnershipBar: boolean;
   showRunRateBadge: boolean;
   lowerThirdTheme: 'obsidian' | 'pitch' | 'classic';
+  scorecardThemeId?: string;
+  scorecardSize?: ScorecardSize;
+  powerplayLabel?: string;
 }
 
 export interface StreamSession {
@@ -124,6 +137,7 @@ export interface StreamSession {
   destinationLabel: string;
   rtmpConfigured: boolean;
   youtubeUrl?: string;
+  facebookUrl?: string;
   rtmpStatus?: 'idle' | 'connecting' | 'live' | 'error';
   rtmpError?: string;
   startedAt?: string;

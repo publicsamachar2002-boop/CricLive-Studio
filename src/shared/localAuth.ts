@@ -98,7 +98,11 @@ export async function localSignUp(input: {
   };
   users.push(user);
   saveLocalUsers(users);
-  window.localStorage.setItem(ACTIVE_USER_KEY, user.id);
+  try {
+    window.localStorage.setItem(ACTIVE_USER_KEY, user.id);
+  } catch {
+    // Ignore storage errors in restricted contexts
+  }
   return toPublicUser(user);
 }
 
@@ -113,7 +117,11 @@ export async function localLogin(input: { email: string; password: string }): Pr
   if (hash !== found.passwordHash) {
     throw new Error('Incorrect password.');
   }
-  window.localStorage.setItem(ACTIVE_USER_KEY, found.id);
+  try {
+    window.localStorage.setItem(ACTIVE_USER_KEY, found.id);
+  } catch {
+    // Ignore storage errors in restricted contexts
+  }
   return toPublicUser(found);
 }
 

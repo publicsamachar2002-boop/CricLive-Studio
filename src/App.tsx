@@ -25,7 +25,7 @@ import type {
   Team,
   WicketType,
 } from './shared/types.ts';
-import { computeInningsSummary } from './shared/scoringEngine.ts';
+import { ballLabel, computeInningsSummary } from './shared/scoringEngine.ts';
 import {
   applyLocalAction,
   applyLocalBall,
@@ -56,6 +56,8 @@ import { LiveViewerPage } from './components/LiveViewerPage.tsx';
 import { AdSlotBanner } from './components/AdSlotBanner.tsx';
 import { AccountLegalModal, type AccountLegalTab } from './components/AccountLegalModal.tsx';
 import { DEFAULT_YOUTUBE_RTMP_URL } from './shared/youtube.ts';
+import { useAiCommentary, type CommentaryContextPayload } from './hooks/useAiCommentary.ts';
+import { AiCommentaryPanel } from './components/AiCommentaryPanel.tsx';
 
 const DEFAULT_OVERLAY: StreamOverlaySettings = {
   showScorebug: true,
@@ -63,6 +65,8 @@ const DEFAULT_OVERLAY: StreamOverlaySettings = {
   showPartnershipBar: true,
   showRunRateBadge: true,
   lowerThirdTheme: 'obsidian',
+  scorecardThemeId: 'hotstar-midnight',
+  scorecardSize: 'lg',
 };
 
 export default function App() {
@@ -92,6 +96,7 @@ export default function App() {
   const [rtmpUrl, setRtmpUrl] = useState<string>(DEFAULT_YOUTUBE_RTMP_URL);
   const [streamKey, setStreamKey] = useState<string>('');
   const localDbRef = useRef<DatabaseState | null>(null);
+  const aiComm = useAiCommentary();
 
   const openLegalModal = (target: AccountLegalTab) => {
     setLegalModalTab(target);
@@ -257,6 +262,72 @@ export default function App() {
     return db;
   };
 
+  const buildCommentaryContext = useCallback(
+    (m: Match): CommentaryContextPayload => {
+      const s = computeInningsSummary(m, m.currentInningsIndex, teamsById);
+      const inn = m.innings[m.currentInningsIndex];
+      const batTeam = teamsById[s.battingTeamId];
+      const bowlTeam = teamsById[s.bowlingTeamId];
+      const striker = s.batters.find((b) => b.playerId === inn?.strikerId);
+      const nonStriker = s.batters.find((b) => b.playerId === inn?.nonStrikerId);
+      const bowler = s.bowlers.find((b) => b.playerId === inn?.currentBowlerId);
+      return {
+        matchTitle: m.title,
+        format: m.format,
+        battingTeam: batTeam?.name ?? 'Batting Team',
+        bowlingTeam: bowlTeam?.name ?? 'Bowling Team',
+        score: `${s.totalRuns}/${s.wickets}`,
+        overs: s.oversDisplay,
+        runRate: s.runRate.toFixed(2),
+        target: s.target,
+        requiredRuns: s.requiredRuns,
+        remainingBalls: s.remainingBalls,
+        requiredRunRate: s.requiredRunRate !== undefined ? s.requiredRunRate.toFixed(2) : undefined,
+        partnership: `${s.currentPartnership.runs} (${s.currentPartnership.balls})`,
+        striker: striker ? `${striker.name} ${striker.runs}*(${striker.balls})` : undefined,
+        nonStriker: nonStriker ? `${nonStriker.name} ${nonStriker.runs}(${nonStriker.balls})` : undefined,
+        bowler: bowler ? `${bowler.name} ${bowler.wickets}-${bowler.runs} (${bowler.oversDisplay})` : undefined,
+        recentBalls: s.currentOverBalls.slice(-6).map(ballLabel).join(', '),
+      };
+    },
+    [teamsById]
+  );
+
+  const enqueueBallCommentaryForMatch = useCallback(
+    (
+      updatedMatch: Match,
+      payload: {
+        runsOffBat: number;
+        extras?: number;
+        extraType?: ExtraType;
+        isWicket?: boolean;
+        wicketType?: WicketType;
+        fielderName?: string;
+      }
+    ) => {
+      if (!aiComm.enabled) return;
+      const ctx = buildCommentaryContext(updatedMatch);
+      const isBig = Boolean(payload.isWicket) || payload.runsOffBat === 6 || payload.runsOffBat === 4;
+      ctx.isBigMoment = isBig;
+      let eventLabel = '';
+      if (payload.isWicket) {
+        eventLabel = `WICKET (${payload.wicketType ?? 'Out'})${payload.fielderName ? ` by ${payload.fielderName}` : ''}`;
+      } else if (payload.extraType) {
+        eventLabel = `${payload.extraType}${payload.runsOffBat > 0 ? ` + ${payload.runsOffBat}` : ''} (${payload.extras ?? 1} extra)`;
+      } else if (payload.runsOffBat === 6) {
+        eventLabel = 'SIX! 6 runs';
+      } else if (payload.runsOffBat === 4) {
+        eventLabel = 'FOUR! 4 runs';
+      } else if (payload.runsOffBat === 0) {
+        eventLabel = 'Dot ball (0 runs)';
+      } else {
+        eventLabel = `${payload.runsOffBat} run${payload.runsOffBat > 1 ? 's' : ''}`;
+      }
+      aiComm.enqueueCommentary(eventLabel, ctx);
+    },
+    [aiComm, buildCommentaryContext]
+  );
+
   // ---- API Mutation Handlers (auto-route to localStorage inside standalone APK) ----
   const handleRecordBall = async (payload: {
     runsOffBat: number;
@@ -269,6 +340,7 @@ export default function App() {
     nextBatterId?: string;
   }) => {
     if (!activeMatch) return;
+    if (aiComm.enabled) aiComm.unlockAudio();
     setBusy(true);
     try {
       if (standaloneMode) {
@@ -280,6 +352,7 @@ export default function App() {
           if (res.autoHighlight) {
             setHighlights((prev) => [res.autoHighlight!, ...prev]);
           }
+          enqueueBallCommentaryForMatch(res.match, payload);
         }
         return;
       }
@@ -290,7 +363,10 @@ export default function App() {
       });
       if (!res.ok) throw new Error('Failed to save ball');
       const data = await res.json();
-      if (data.match) upsertMatch(data.match);
+      if (data.match) {
+        upsertMatch(data.match);
+        enqueueBallCommentaryForMatch(data.match, payload);
+      }
       if (data.graphic) flashGraphic(data.graphic);
       if (data.autoHighlight) {
         setHighlights((prev) =>
@@ -482,6 +558,7 @@ export default function App() {
     destinationLabel?: string;
     hasStreamKey?: boolean;
     youtubeUrl?: string;
+    facebookUrl?: string;
     rtmpStatus?: StreamSession['rtmpStatus'];
     rtmpError?: string;
     overlay?: Partial<StreamOverlaySettings>;
@@ -512,15 +589,16 @@ export default function App() {
     name: string;
     shortName: string;
     accentColor: string;
+    flag?: string;
     city?: string;
     players: Array<Omit<Player, 'id'>>;
-  }) => {
+  }): Promise<Team | null> => {
     if (standaloneMode) {
       const res = applyLocalCreateTeam(getLocalDb(), payload);
       localDbRef.current = res.db;
       setTeams((prev) => [res.team, ...prev]);
       showToast(`Created ${res.team.name}`);
-      return;
+      return res.team;
     }
     const res = await fetch('/api/teams', {
       method: 'POST',
@@ -531,7 +609,9 @@ export default function App() {
       const created = (await res.json()) as Team;
       setTeams((prev) => [created, ...prev]);
       showToast(`Created ${created.name}`);
+      return created;
     }
+    return null;
   };
 
   const handleUpdateTeam = async (teamId: string, patch: Partial<Team>) => {
@@ -767,9 +847,9 @@ export default function App() {
   ];
 
   return (
-    <div className="min-h-screen bg-[#0A0D12] text-[#F4F6F9] flex flex-col">
+    <div className="min-h-screen bg-[#090C12]/80 text-[#F3F5F8] flex flex-col overflow-x-clip">
       {/* Compact Sticky Top Bar (mobile safe-area padded so logo never clips at top) */}
-      <header className="sticky top-0 z-30 min-h-[66px] bg-[#070B18]/95 backdrop-blur-md border-b border-white/10 pt-safe pb-2.5 px-3 sm:px-6 flex items-center justify-between gap-2">
+      <header className="landscape-compact-header sticky top-0 z-30 min-h-[64px] bg-[#080C16]/90 backdrop-blur-lg border-b border-white/[0.08] pt-safe pb-2.5 px-3 sm:px-6 lg:px-8 flex items-center justify-between gap-2">
         <button
           type="button"
           onClick={() => setTab('score')}
@@ -790,20 +870,21 @@ export default function App() {
           </div>
         </button>
 
-        {/* Desktop top nav mirrors bottom mobile tabs */}
-        <nav className="hidden md:flex items-center gap-6 text-sm font-medium text-[#94A3B8]">
-          {navItems.map(({ key, label }) => (
+        {/* Tablet / Laptop / Desktop top nav mirrors bottom mobile tabs */}
+        <nav className="hidden md:flex items-center gap-3 lg:gap-6 text-sm font-semibold text-[#94A3B8]">
+          {navItems.map(({ key, label, icon: Icon }) => (
             <button
               key={key}
               type="button"
               onClick={() => setTab(key)}
-              className={`whitespace-nowrap shrink-0 transition-colors cursor-pointer py-1 ${
+              className={`inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors cursor-pointer py-1.5 px-1 ${
                 tab === key
                   ? 'text-white border-b-2 border-[#F5B742]'
                   : 'hover:text-white border-b-2 border-transparent'
               }`}
             >
-              {label}
+              <Icon className="w-4 h-4 shrink-0" />
+              <span>{label}</span>
             </button>
           ))}
         </nav>
@@ -813,15 +894,15 @@ export default function App() {
           <button
             type="button"
             onClick={() => openLegalModal('account')}
-            className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-2 text-xs font-bold transition-colors whitespace-nowrap shrink-0 cursor-pointer min-h-[38px] ${
+            className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-2 text-xs font-extrabold whitespace-nowrap shrink-0 cursor-pointer min-h-[38px] btn-3d btn-3d-sm ${
               authUser
-                ? 'bg-[#14532D]/40 border-[#22C55E]/45 text-white hover:bg-[#14532D]/60'
-                : 'bg-[#121A2B] border-amber-400/30 text-[#FDE68A] hover:bg-[#19243A]'
+                ? 'btn-3d-green'
+                : 'btn-3d-slate text-[#FDE68A]'
             }`}
           >
             {authUser ? (
               <>
-                <span className="w-5 h-5 rounded-md bg-[#16A34A] text-[10px] font-bold flex items-center justify-center shrink-0">
+                <span className="w-5 h-5 rounded-md bg-white/20 text-[10px] font-bold flex items-center justify-center shrink-0">
                   {authUser.name.slice(0, 1).toUpperCase()}
                 </span>
                 <span className="hidden sm:inline max-w-[90px] truncate">
@@ -838,7 +919,7 @@ export default function App() {
           <button
             type="button"
             onClick={copyQuickShareLink}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-[#16A34A] px-2.5 sm:px-3 py-2 text-xs font-bold text-white hover:bg-[#15803D] transition-colors whitespace-nowrap shrink-0 cursor-pointer min-h-[38px]"
+            className="inline-flex items-center gap-1.5 rounded-lg btn-3d btn-3d-sm btn-3d-green px-2.5 sm:px-3 py-2 text-xs font-extrabold whitespace-nowrap shrink-0 cursor-pointer min-h-[38px]"
           >
             <Share2 className="w-3.5 h-3.5 shrink-0" />
             <span className="hidden sm:inline">Live Link</span>
@@ -847,7 +928,7 @@ export default function App() {
       </header>
 
       {/* Main Studio Content + Side Ad Slot (Desktop rail / Mobile bottom strip) */}
-      <main className="flex-1 w-full max-w-7xl mx-auto px-3 sm:px-6 pt-4 pb-24 md:pb-8">
+      <main className="flex-1 w-full max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 pt-4 pb-24 md:pb-8">
         <div className="flex flex-col lg:flex-row lg:items-start gap-5">
           <div className="flex-1 min-w-0">
         {loading ? (
@@ -880,59 +961,127 @@ export default function App() {
         ) : (
           <>
             {tab === 'score' && (
-              <ScoringDashboard
-                match={activeMatch}
-                summary={summary}
-                teamsById={teamsById}
-                onRecordBall={handleRecordBall}
-                onUndo={handleUndo}
-                onAction={handleAction}
-                onEditBall={handleEditBall}
-                onSavePlayer={handleSavePlayer}
-                onMarkHighlight={() =>
-                  handleCreateHighlight({
-                    title: `Highlight · ${summary.totalRuns}/${summary.wickets} (${summary.oversDisplay} ov)`,
-                    category: 'custom',
-                    durationSec: 12,
-                  })
-                }
-                onOpenCamera={() => setTab('camera')}
-                busy={busy}
-              />
+              <>
+                <ScoringDashboard
+                  match={activeMatch}
+                  summary={summary}
+                  teamsById={teamsById}
+                  onRecordBall={handleRecordBall}
+                  onUndo={handleUndo}
+                  onAction={handleAction}
+                  onEditBall={handleEditBall}
+                  onSavePlayer={handleSavePlayer}
+                  onMarkHighlight={() =>
+                    handleCreateHighlight({
+                      title: `Highlight · ${summary.totalRuns}/${summary.wickets} (${summary.oversDisplay} ov)`,
+                      category: 'custom',
+                      durationSec: 12,
+                    })
+                  }
+                  onOpenCamera={() => setTab('camera')}
+                  busy={busy}
+                />
+                <div className="mt-4">
+                  <AiCommentaryPanel
+                    enabled={aiComm.enabled}
+                    onToggleEnabled={aiComm.setEnabled}
+                    engine={aiComm.engine}
+                    onChangeEngine={aiComm.setEngine}
+                    language={aiComm.language}
+                    onChangeLanguage={aiComm.setLanguage}
+                    style={aiComm.style}
+                    onChangeStyle={aiComm.setStyle}
+                    volume={aiComm.volume}
+                    onChangeVolume={aiComm.setVolume}
+                    pendingNote={aiComm.pendingNote}
+                    onChangePendingNote={aiComm.setPendingNote}
+                    generating={aiComm.generating}
+                    speaking={aiComm.speaking}
+                    queuedCount={aiComm.queuedCount}
+                    error={aiComm.error}
+                    history={aiComm.history}
+                    onSpeakNow={() => {
+                      const ctx = buildCommentaryContext(activeMatch);
+                      aiComm.enqueueCommentary(
+                        aiComm.pendingNote.trim() ? 'Live Shot Note' : 'Live Match Update',
+                        ctx,
+                        { force: true }
+                      );
+                    }}
+                    onReplay={aiComm.replayItem}
+                    onSkip={aiComm.skipCurrent}
+                    onClearQueue={aiComm.clearQueue}
+                  />
+                </div>
+              </>
             )}
 
             {tab === 'camera' && (
-              <CameraBroadcastView
-                match={activeMatch}
-                summary={summary}
-                teamsById={teamsById}
-                streamSession={activeStreamSession}
-                activeGraphic={activeGraphic}
-                busy={busy}
-                standaloneMode={standaloneMode}
-                rtmpUrl={rtmpUrl}
-                streamKey={streamKey}
-                onChangeRtmpUrl={setRtmpUrl}
-                onChangeStreamKey={setStreamKey}
-                onUpdateSession={handleUpdateStreamSession}
-                onRecordBall={handleRecordBall}
-                onUndo={handleUndo}
-                onAction={handleAction}
-                onEditBall={handleEditBall}
-                onSavePlayer={handleSavePlayer}
-                onTriggerGraphic={(g) => handleAction('trigger_graphic', { graphic: g })}
-                onMarkHighlight={(thumb, dur) =>
-                  handleCreateHighlight({
-                    title: `Camera Clip · ${summary.totalRuns}/${summary.wickets} (${summary.oversDisplay} ov)`,
-                    category: 'custom',
-                    thumbnailUrl: thumb,
-                    durationSec: dur ?? 12,
-                  })
-                }
-                onToggleLive={() =>
-                  handleUpdateStreamSession({ isLive: !activeStreamSession.isLive })
-                }
-              />
+              <>
+                <CameraBroadcastView
+                  match={activeMatch}
+                  summary={summary}
+                  teamsById={teamsById}
+                  streamSession={activeStreamSession}
+                  activeGraphic={activeGraphic}
+                  busy={busy}
+                  standaloneMode={standaloneMode}
+                  rtmpUrl={rtmpUrl}
+                  streamKey={streamKey}
+                  onChangeRtmpUrl={setRtmpUrl}
+                  onChangeStreamKey={setStreamKey}
+                  onUpdateSession={handleUpdateStreamSession}
+                  onRecordBall={handleRecordBall}
+                  onUndo={handleUndo}
+                  onAction={handleAction}
+                  onEditBall={handleEditBall}
+                  onSavePlayer={handleSavePlayer}
+                  onTriggerGraphic={(g) => handleAction('trigger_graphic', { graphic: g })}
+                  onMarkHighlight={(thumb, dur) =>
+                    handleCreateHighlight({
+                      title: `Camera Clip · ${summary.totalRuns}/${summary.wickets} (${summary.oversDisplay} ov)`,
+                      category: 'custom',
+                      thumbnailUrl: thumb,
+                      durationSec: dur ?? 12,
+                    })
+                  }
+                  onToggleLive={() =>
+                    handleUpdateStreamSession({ isLive: !activeStreamSession.isLive })
+                  }
+                />
+                <div className="mt-4">
+                  <AiCommentaryPanel
+                    enabled={aiComm.enabled}
+                    onToggleEnabled={aiComm.setEnabled}
+                    engine={aiComm.engine}
+                    onChangeEngine={aiComm.setEngine}
+                    language={aiComm.language}
+                    onChangeLanguage={aiComm.setLanguage}
+                    style={aiComm.style}
+                    onChangeStyle={aiComm.setStyle}
+                    volume={aiComm.volume}
+                    onChangeVolume={aiComm.setVolume}
+                    pendingNote={aiComm.pendingNote}
+                    onChangePendingNote={aiComm.setPendingNote}
+                    generating={aiComm.generating}
+                    speaking={aiComm.speaking}
+                    queuedCount={aiComm.queuedCount}
+                    error={aiComm.error}
+                    history={aiComm.history}
+                    onSpeakNow={() => {
+                      const ctx = buildCommentaryContext(activeMatch);
+                      aiComm.enqueueCommentary(
+                        aiComm.pendingNote.trim() ? 'Live Shot Note' : 'Live Match Update',
+                        ctx,
+                        { force: true }
+                      );
+                    }}
+                    onReplay={aiComm.replayItem}
+                    onSkip={aiComm.skipCurrent}
+                    onClearQueue={aiComm.clearQueue}
+                  />
+                </div>
+              </>
             )}
 
             {tab === 'stream' && (
@@ -1045,7 +1194,7 @@ export default function App() {
       <OfflineIndicator />
 
       {/* Mobile Fixed Bottom Navigation (Score | Camera | Stream | Highlights | Teams) */}
-      <nav className="md:hidden fixed bottom-0 left-0 right-0 z-30 bg-[#0A0D12]/95 backdrop-blur-md border-t border-white/10 pb-safe">
+      <nav className="md:hidden fixed bottom-0 left-0 right-0 z-30 bg-[#080C16]/95 backdrop-blur-lg border-t border-white/[0.08] pb-safe">
         <div className="grid grid-cols-5 h-16">
           {navItems.map(({ key, label, icon: Icon }) => {
             const active = tab === key;

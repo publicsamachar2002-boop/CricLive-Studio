@@ -26,6 +26,7 @@ import {
 } from '../shared/scoringEngine.ts';
 import { ballToneClass } from './BroadcastScorebug.tsx';
 import { AnalyticsCharts } from './AnalyticsCharts.tsx';
+import { CountryFlag } from './CountryFlag.tsx';
 
 interface ScoringDashboardProps {
   match: Match;
@@ -244,12 +245,20 @@ export const ScoringDashboard: React.FC<ScoringDashboardProps> = ({
 
   return (
     <div className="space-y-4">
-      {/* Compact Broadcast Score Summary Banner */}
-      <div className="rounded-2xl bg-[#121720] border border-white/10 p-4">
+      {/* Broadcast Score Summary Banner */}
+      <div className="studio-card rounded-2xl p-4 sm:p-5">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div>
             <div className="flex items-center gap-2 text-xs font-medium text-[#8E9AAF] flex-wrap">
-              <span>{battingTeam?.name ?? 'Batting'}</span>
+              <span className="inline-flex items-center gap-1.5 font-bold text-white">
+                <CountryFlag team={battingTeam} size="sm" />
+                <span>{battingTeam?.name ?? 'Batting'}</span>
+              </span>
+              <span className="text-[10px] font-black text-[#F5B742]">VS</span>
+              <span className="inline-flex items-center gap-1.5 font-semibold text-[#CBD5E1]">
+                <CountryFlag team={bowlingTeam} size="xs" />
+                <span>{bowlingTeam?.shortName ?? 'Bowling'}</span>
+              </span>
               <span aria-hidden="true">·</span>
               <span>Inn {match.currentInningsIndex + 1}</span>
               <button
@@ -269,30 +278,33 @@ export const ScoringDashboard: React.FC<ScoringDashboardProps> = ({
               )}
             </div>
             <div className="mt-1 flex items-baseline gap-3">
-              <span className="font-display text-5xl sm:text-6xl font-bold leading-none text-white font-mono-num">
+              <span
+                key={`${summary.totalRuns}-${summary.wickets}`}
+                className="animate-score-pop font-display text-6xl sm:text-7xl font-black leading-none text-white font-mono-num score-text-crisp"
+              >
                 {summary.totalRuns}/{summary.wickets}
               </span>
-              <span className="font-mono-num text-lg font-semibold text-[#CBD5E1]">
+              <span className="font-mono-num text-xl font-extrabold text-[#F5B742] score-text-crisp">
                 ({summary.oversDisplay} / {inn?.maxOvers ?? match.oversPerInnings})
               </span>
             </div>
           </div>
 
           <div className="flex flex-col items-end gap-1.5 text-right font-mono-num">
-            <div className="text-xs text-[#8E9AAF]">
-              CRR <strong className="text-white text-sm">{summary.runRate.toFixed(2)}</strong>
+            <div className="text-sm font-bold text-[#CBD5E1]">
+              CRR <strong className="text-white text-base font-black">{summary.runRate.toFixed(2)}</strong>
               {summary.requiredRunRate !== undefined && (
                 <span className="ml-3">
-                  RRR <strong className="text-[#FBBF24] text-sm">{summary.requiredRunRate.toFixed(2)}</strong>
+                  RRR <strong className="text-[#FBBF24] text-base font-black">{summary.requiredRunRate.toFixed(2)}</strong>
                 </span>
               )}
             </div>
             {summary.target !== undefined ? (
-              <div className="text-xs text-[#4ADE80] font-semibold">
+              <div className="text-sm text-[#4ADE80] font-extrabold score-text-crisp">
                 Target {summary.target} · Need {summary.requiredRuns} off {summary.remainingBalls}
               </div>
             ) : (
-              <div className="text-xs text-[#8E9AAF]">
+              <div className="text-xs sm:text-sm font-bold text-[#CBD5E1]">
                 P&apos;ship {summary.currentPartnership.runs} ({summary.currentPartnership.balls})
               </div>
             )}
@@ -302,11 +314,11 @@ export const ScoringDashboard: React.FC<ScoringDashboardProps> = ({
         {/* This Over Ball Strip */}
         <div className="mt-3 pt-3 border-t border-white/10 flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
-            <span className="text-[11px] font-semibold text-[#8E9AAF] mr-1 shrink-0">
+            <span className="text-xs font-extrabold text-[#CBD5E1] mr-1 shrink-0">
               Over {Math.max(1, Math.floor(summary.legalBalls / 6) + (summary.legalBalls % 6 === 0 && summary.legalBalls > 0 ? 0 : 1))}
             </span>
             {summary.currentOverBalls.length === 0 ? (
-              <span className="text-xs text-[#64748B]">Waiting for first ball</span>
+              <span className="text-xs font-semibold text-[#64748B]">Waiting for first ball</span>
             ) : (
               summary.currentOverBalls.map((b) => (
                 <button
@@ -314,7 +326,7 @@ export const ScoringDashboard: React.FC<ScoringDashboardProps> = ({
                   type="button"
                   onClick={() => openEditBall(b)}
                   title="Tap to edit ball"
-                  className={`min-w-[30px] h-7 px-1.5 rounded-md border text-[11px] font-bold font-mono-num cursor-pointer hover:opacity-90 shrink-0 ${ballToneClass(b)}`}
+                  className={`animate-ball-pop min-w-[34px] h-8 px-1.5 rounded-lg border-2 text-xs font-black font-mono-num cursor-pointer hover:opacity-90 shrink-0 shadow ${ballToneClass(b)}`}
                 >
                   {ballLabel(b)}
                 </button>
@@ -368,7 +380,7 @@ export const ScoringDashboard: React.FC<ScoringDashboardProps> = ({
       </div>
 
       {/* Sub-navigation segmented bar */}
-      <div className="grid grid-cols-4 gap-1 p-1 rounded-xl bg-[#121720] border border-white/10">
+      <div className="grid grid-cols-4 gap-1.5 p-1.5 rounded-xl bg-[#0D121B] border border-white/10">
         {([
           ['keypad', 'Score'],
           ['scorecard', 'Scorecard'],
@@ -379,10 +391,10 @@ export const ScoringDashboard: React.FC<ScoringDashboardProps> = ({
             key={key}
             type="button"
             onClick={() => setSubTab(key)}
-            className={`py-2 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap cursor-pointer min-h-[40px] ${
+            className={`py-2 text-xs font-bold rounded-lg whitespace-nowrap cursor-pointer min-h-[40px] btn-3d btn-3d-sm ${
               subTab === key
-                ? 'bg-[#222C3C] text-white'
-                : 'text-[#8E9AAF] hover:text-white'
+                ? 'btn-3d-blue'
+                : 'btn-3d-dark text-[#CBD5E1] hover:text-white'
             }`}
           >
             {label}
@@ -525,7 +537,7 @@ export const ScoringDashboard: React.FC<ScoringDashboardProps> = ({
               <button
                 type="button"
                 onClick={() => setShowBowlerSheet(true)}
-                className="w-full py-3 px-4 rounded-xl bg-[#F59E0B] text-[#0A0D12] text-sm font-bold hover:bg-[#D97706] transition-colors cursor-pointer min-h-[48px]"
+                className="w-full py-3 px-4 rounded-xl btn-3d btn-3d-gold text-sm font-extrabold cursor-pointer min-h-[48px]"
               >
                 Over Complete — Select Next Bowler
               </button>
@@ -537,27 +549,27 @@ export const ScoringDashboard: React.FC<ScoringDashboardProps> = ({
                 type="button"
                 onClick={() => onAction('swap_strike')}
                 disabled={busy}
-                className="flex items-center justify-center gap-1.5 rounded-xl bg-[#121720] border border-white/10 py-3 px-2 text-xs font-semibold text-[#CBD5E1] hover:bg-[#19212E] hover:text-white transition-colors cursor-pointer min-h-[48px]"
+                className="flex items-center justify-center gap-1.5 rounded-xl btn-3d btn-3d-sm btn-3d-slate py-3 px-2 text-xs font-bold cursor-pointer min-h-[48px]"
               >
-                <ArrowLeftRight className="w-4 h-4 shrink-0" />
+                <ArrowLeftRight className="w-4 h-4 shrink-0 text-[#38BDF8]" />
                 <span>Swap</span>
               </button>
               <button
                 type="button"
                 onClick={() => setShowBowlerSheet(true)}
                 disabled={busy}
-                className="flex items-center justify-center gap-1.5 rounded-xl bg-[#121720] border border-white/10 py-3 px-2 text-xs font-semibold text-[#CBD5E1] hover:bg-[#19212E] hover:text-white transition-colors cursor-pointer min-h-[48px]"
+                className="flex items-center justify-center gap-1.5 rounded-xl btn-3d btn-3d-sm btn-3d-slate py-3 px-2 text-xs font-bold cursor-pointer min-h-[48px]"
               >
-                <RotateCcw className="w-4 h-4 shrink-0" />
+                <RotateCcw className="w-4 h-4 shrink-0 text-[#FBBF24]" />
                 <span>Bowler</span>
               </button>
               <button
                 type="button"
                 onClick={() => setShowBatterSheet('striker')}
                 disabled={busy}
-                className="flex items-center justify-center gap-1.5 rounded-xl bg-[#121720] border border-white/10 py-3 px-2 text-xs font-semibold text-[#CBD5E1] hover:bg-[#19212E] hover:text-white transition-colors cursor-pointer min-h-[48px]"
+                className="flex items-center justify-center gap-1.5 rounded-xl btn-3d btn-3d-sm btn-3d-slate py-3 px-2 text-xs font-bold cursor-pointer min-h-[48px]"
               >
-                <UserPlus className="w-4 h-4 shrink-0" />
+                <UserPlus className="w-4 h-4 shrink-0 text-[#4ADE80]" />
                 <span>Batter</span>
               </button>
             </div>
@@ -581,26 +593,26 @@ export const ScoringDashboard: React.FC<ScoringDashboardProps> = ({
             )}
 
             {/* Primary Runs Grid */}
-            <div className="grid grid-cols-3 gap-2.5">
+            <div className="grid grid-cols-3 gap-2.5 sm:gap-3">
               {[
-                { val: 0, label: '0', sub: 'Dot', tone: 'bg-[#19212E] hover:bg-[#222C3C] text-white border-white/10' },
-                { val: 1, label: '1', sub: 'Single', tone: 'bg-[#19212E] hover:bg-[#222C3C] text-white border-white/10' },
-                { val: 2, label: '2', sub: 'Double', tone: 'bg-[#19212E] hover:bg-[#222C3C] text-white border-white/10' },
-                { val: 3, label: '3', sub: 'Triple', tone: 'bg-[#19212E] hover:bg-[#222C3C] text-white border-white/10' },
-                { val: 4, label: '4', sub: 'Four', tone: 'bg-[#14532D] hover:bg-[#166534] text-white border-[#22C55E]/40' },
-                { val: 6, label: '6', sub: 'Six', tone: 'bg-[#B45309] hover:bg-[#D97706] text-white border-[#FBBF24]/50' },
+                { val: 0, label: '0', sub: 'Dot', tone: 'btn-3d btn-3d-slate' },
+                { val: 1, label: '1', sub: 'Single', tone: 'btn-3d btn-3d-blue' },
+                { val: 2, label: '2', sub: 'Double', tone: 'btn-3d btn-3d-teal' },
+                { val: 3, label: '3', sub: 'Triple', tone: 'btn-3d btn-3d-orange' },
+                { val: 4, label: '4', sub: 'Four', tone: 'btn-3d btn-3d-green' },
+                { val: 6, label: '6', sub: 'Six', tone: 'btn-3d btn-3d-gold' },
               ].map((btn) => (
                 <button
                   key={btn.val}
                   type="button"
                   disabled={busy || summary.isInningsComplete}
                   onClick={() => handleRunTap(btn.val)}
-                  className={`rounded-2xl border py-4 sm:py-5 flex flex-col items-center justify-center transition-transform active:scale-[0.97] disabled:opacity-45 cursor-pointer min-h-[76px] sm:min-h-[88px] ${btn.tone}`}
+                  className={`rounded-2xl py-4 sm:py-5 flex flex-col items-center justify-center disabled:opacity-45 cursor-pointer min-h-[76px] sm:min-h-[88px] ${btn.tone}`}
                 >
-                  <span className="font-display text-4xl sm:text-5xl font-bold leading-none font-mono-num">
+                  <span className="font-display text-4xl sm:text-5xl font-black leading-none font-mono-num">
                     {btn.label}
                   </span>
-                  <span className="text-[11px] opacity-80 mt-1 font-medium">{btn.sub}</span>
+                  <span className="text-[11px] opacity-90 mt-1 font-bold tracking-wide">{btn.sub}</span>
                 </button>
               ))}
             </div>
@@ -620,26 +632,26 @@ export const ScoringDashboard: React.FC<ScoringDashboardProps> = ({
                     type="button"
                     disabled={busy || summary.isInningsComplete}
                     onClick={() => setSelectedExtra(active ? null : code)}
-                    className={`rounded-xl border py-3 flex flex-col items-center justify-center transition-colors cursor-pointer min-h-[54px] disabled:opacity-45 ${
+                    className={`rounded-xl py-3 flex flex-col items-center justify-center cursor-pointer min-h-[54px] disabled:opacity-45 btn-3d btn-3d-sm ${
                       active
-                        ? 'bg-[#F59E0B] text-[#0A0D12] border-[#FDE68A]'
-                        : 'bg-[#121720] text-[#CBD5E1] border-white/10 hover:bg-[#19212E] hover:text-white'
+                        ? 'btn-3d-gold'
+                        : 'btn-3d-indigo'
                     }`}
                   >
-                    <span className="text-sm font-bold font-mono-num">{code}</span>
-                    <span className="text-[10px] opacity-80">{label}</span>
+                    <span className="text-sm font-black font-mono-num">{code}</span>
+                    <span className="text-[10px] opacity-90 font-semibold">{label}</span>
                   </button>
                 );
               })}
             </div>
 
             {/* Primary Action Row: WICKET, Highlight, Undo */}
-            <div className="grid grid-cols-12 gap-2.5">
+            <div className="grid grid-cols-12 gap-2.5 pt-0.5">
               <button
                 type="button"
                 disabled={busy || summary.isInningsComplete}
                 onClick={openWicketModal}
-                className="col-span-6 rounded-2xl bg-[#DC2626] hover:bg-[#B91C1C] active:scale-[0.98] text-white font-display text-2xl font-bold tracking-wide py-4 transition-all cursor-pointer min-h-[60px] disabled:opacity-45"
+                className="col-span-6 rounded-2xl btn-3d btn-3d-red font-display text-2xl font-black tracking-wide py-4 cursor-pointer min-h-[60px] disabled:opacity-45"
               >
                 WICKET
               </button>
@@ -647,7 +659,7 @@ export const ScoringDashboard: React.FC<ScoringDashboardProps> = ({
                 type="button"
                 disabled={busy}
                 onClick={onMarkHighlight}
-                className="col-span-3 rounded-2xl bg-[#19212E] hover:bg-[#222C3C] border border-white/10 text-[#FBBF24] text-xs font-bold flex flex-col items-center justify-center gap-1 cursor-pointer min-h-[60px]"
+                className="col-span-3 rounded-2xl btn-3d btn-3d-gold text-xs font-extrabold flex flex-col items-center justify-center gap-1 cursor-pointer min-h-[60px]"
               >
                 <Bookmark className="w-4 h-4" />
                 <span>Highlight</span>
@@ -656,7 +668,7 @@ export const ScoringDashboard: React.FC<ScoringDashboardProps> = ({
                 type="button"
                 disabled={busy || match.balls.length === 0}
                 onClick={onUndo}
-                className="col-span-3 rounded-2xl bg-[#19212E] hover:bg-[#222C3C] border border-white/10 text-[#CBD5E1] text-xs font-bold flex flex-col items-center justify-center gap-1 cursor-pointer min-h-[60px] disabled:opacity-40"
+                className="col-span-3 rounded-2xl btn-3d btn-3d-slate text-xs font-extrabold flex flex-col items-center justify-center gap-1 cursor-pointer min-h-[60px] disabled:opacity-40"
               >
                 <Undo2 className="w-4 h-4" />
                 <span>Undo</span>
@@ -675,10 +687,10 @@ export const ScoringDashboard: React.FC<ScoringDashboardProps> = ({
                 key={idx}
                 type="button"
                 onClick={() => setScorecardInnIdx(idx)}
-                className={`px-4 py-2 rounded-xl text-xs font-semibold transition-colors cursor-pointer min-h-[40px] ${
+                className={`px-4 py-2 rounded-xl text-xs font-bold cursor-pointer min-h-[40px] btn-3d btn-3d-sm ${
                   scorecardInnIdx === idx
-                    ? 'bg-[#16A34A] text-white'
-                    : 'bg-[#121720] text-[#8E9AAF] border border-white/10 hover:text-white'
+                    ? 'btn-3d-green'
+                    : 'btn-3d-dark'
                 }`}
               >
                 {teamsById[s.battingTeamId]?.shortName ?? `Inn ${idx + 1}`} · {s.totalRuns}/{s.wickets}

@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { ArrowLeft, ExternalLink, Eye, Youtube } from 'lucide-react';
+import { ArrowLeft, ExternalLink, Eye, Facebook, Youtube } from 'lucide-react';
 import type {
   BroadcastGraphicEvent,
   HighlightClip,
@@ -9,7 +9,7 @@ import type {
 } from '../shared/types.ts';
 import { computeInningsSummary } from '../shared/scoringEngine.ts';
 import { DEFAULT_THUMBNAILS } from '../shared/seedData.ts';
-import { parseYouTubeUrl } from '../shared/youtube.ts';
+import { parseFacebookUrl, parseYouTubeUrl } from '../shared/youtube.ts';
 import { useMatchSocket } from '../hooks/useMatchSocket.ts';
 import { BroadcastGraphicOverlay, BroadcastScorebug } from './BroadcastScorebug.tsx';
 import { AnalyticsCharts } from './AnalyticsCharts.tsx';
@@ -106,6 +106,7 @@ export const LiveViewerPage: React.FC<LiveViewerPageProps> = ({ matchId, onExit 
         {/* Broadcast Hero Frame (Embeds live YouTube stream when connected!) */}
         {(() => {
           const ytParsed = streamSession.youtubeUrl ? parseYouTubeUrl(streamSession.youtubeUrl) : null;
+          const fbParsed = streamSession.facebookUrl ? parseFacebookUrl(streamSession.facebookUrl) : null;
           return (
             <div className="space-y-3">
               <div className="relative aspect-video rounded-2xl overflow-hidden border border-white/15 bg-[#0A0D12] shadow-2xl">
@@ -156,17 +157,33 @@ export const LiveViewerPage: React.FC<LiveViewerPageProps> = ({ matchId, onExit 
                 />
               )}
 
-              {ytParsed && (
-                <a
-                  href={ytParsed.cleanUrl}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-[#DC2626] hover:bg-[#B91C1C] text-xs font-bold text-white transition-colors"
-                >
-                  <Youtube className="w-4 h-4" />
-                  <span>{ytParsed.isChannel ? 'Watch on YouTube Channel' : 'Open Stream on YouTube'}</span>
-                  <ExternalLink className="w-3.5 h-3.5" />
-                </a>
+              {(ytParsed || fbParsed) && (
+                <div className="flex flex-wrap gap-2">
+                  {ytParsed && (
+                    <a
+                      href={ytParsed.cleanUrl}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl btn-3d btn-3d-sm btn-3d-youtube text-xs font-extrabold min-h-[44px]"
+                    >
+                      <Youtube className="w-4 h-4" />
+                      <span>{ytParsed.isChannel ? 'Watch on YouTube Channel' : 'Open Stream on YouTube'}</span>
+                      <ExternalLink className="w-3.5 h-3.5" />
+                    </a>
+                  )}
+                  {fbParsed && (
+                    <a
+                      href={fbParsed.cleanUrl}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl btn-3d btn-3d-sm btn-3d-facebook text-xs font-extrabold min-h-[44px]"
+                    >
+                      <Facebook className="w-4 h-4" />
+                      <span>Watch on Facebook Live</span>
+                      <ExternalLink className="w-3.5 h-3.5" />
+                    </a>
+                  )}
+                </div>
               )}
             </div>
           );

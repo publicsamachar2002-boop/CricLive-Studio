@@ -125,6 +125,141 @@ jobs:
             } else {
               console.log("All required Android permissions already present.");
             }
+            // Declare optional camera & mic hardware features so Play Store / Android allows all devices
+            const features = [
+              "android.hardware.camera",
+              "android.hardware.camera.autofocus",
+              "android.hardware.microphone"
+            ];
+            const missingFeatures = features
+              .filter(f => !xml.includes(f))
+              .map(f => `    <uses-feature android:name="${f}" android:required="false" />`)
+              .join("\n");
+            if (missingFeatures) {
+              xml = xml.replace("</manifest>", `${missingFeatures}\n</manifest>`);
+              console.log("Injected Android features:\n" + missingFeatures);
+            }
+            // Ensure hardware acceleration is explicitly enabled for smooth camera & canvas rendering
+            if (xml.includes("<application") && !xml.includes("android:hardwareAccelerated=")) {
+              xml = xml.replace("<application", "<application android:hardwareAccelerated=\"true\"");
+            }
+            // Enable smooth portrait + landscape auto-rotation for full-screen live broadcast
+            const activityRe = /<activity\b[^>]*android:name="\.MainActivity"[^>]*>/;
+            if (activityRe.test(xml)) {
+              xml = xml.replace(activityRe, (tag) => {
+                let next = tag;
+                if (/android:screenOrientation="[^"]*"/.test(next)) {
+                  next = next.replace(/android:screenOrientation="[^"]*"/, 'android:screenOrientation="fullUser"');
+                } else {
+                  next = next.replace(/>$/, ' android:screenOrientation="fullUser">');
+                }
+                if (!/android:hardwareAccelerated=/.test(next)) {
+                  next = next.replace(/>$/, ' android:hardwareAccelerated="true">');
+                }
+                const fullCfg = 'orientation|keyboardHidden|keyboard|screenSize|locale|smallestScreenSize|screenLayout|uiMode|navigation';
+                if (/android:configChanges="[^"]*"/.test(next)) {
+                  next = next.replace(/android:configChanges="[^"]*"/, `android:configChanges="${fullCfg}"`);
+                } else {
+                  next = next.replace(/>$/, ` android:configChanges="${fullCfg}">`);
+                }
+                return next;
+              });
+              console.log("Enabled fullUser auto-rotation, hardwareAccelerated & configChanges on MainActivity.");
+            }
+            fs.writeFileSync(manifestPath, xml, "utf8");
+          }
+
+          // Upgrade MainActivity.java: runtime camera/mic permissions + native screen rotation JS bridge
+          const mainActivityPath = "android/app/src/main/java/com/breaking24sports/app/MainActivity.java";
+          if (fs.existsSync(mainActivityPath)) {
+            const javaSrc = `package com.breaking24sports.app;
+
+import android.Manifest;
+import android.content.pm.ActivityInfo;
+import android.content.pm.PackageManager;
+import android.os.Bundle;
+import android.webkit.JavascriptInterface;
+import android.webkit.PermissionRequest;
+import android.webkit.WebSettings;
+import android.webkit.WebView;
+import androidx.core.app.ActivityCompat;
+import androidx.core.content.ContextCompat;
+import com.getcapacitor.BridgeActivity;
+import com.getcapacitor.BridgeWebChromeClient;
+import java.util.ArrayList;
+import java.util.List;
+
+public class MainActivity extends BridgeActivity {
+    private static final int MEDIA_PERM_CODE = 1042;
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        requestMediaPermissionsIfNeeded();
+        if (this.bridge != null && this.bridge.getWebView() != null) {
+            WebView wv = this.bridge.getWebView();
+            WebSettings settings = wv.getSettings();
+            settings.setMediaPlaybackRequiresUserGesture(false);
+            settings.setJavaScriptEnabled(true);
+            settings.setDomStorageEnabled(true);
+            wv.addJavascriptInterface(new ScreenBridge(), "AndroidScreen");
+            wv.setWebChromeClient(new BridgeWebChromeClient(this.bridge) {
+                @Override
+                public void onPermissionRequest(final PermissionRequest request) {
+                    runOnUiThread(() -> {
+                        List<String> allowed = new ArrayList<>();
+                        for (String res : request.getResources()) {
+                            if (PermissionRequest.RESOURCE_VIDEO_CAPTURE.equals(res)
+                                || PermissionRequest.RESOURCE_AUDIO_CAPTURE.equals(res)) {
+                                allowed.add(res);
+                            }
+                        }
+                        if (!allowed.isEmpty()) {
+                            request.grant(allowed.toArray(new String[0]));
+                        } else {
+                            request.deny();
+                        }
+                    });
+                }
+            });
+        }
+    }
+
+    private void requestMediaPermissionsIfNeeded() {
+        boolean needCam = ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED;
+        boolean needMic = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED;
+        if (needCam || needMic) {
+            ActivityCompat.requestPermissions(
+                this,
+                new String[]{ Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO },
+                MEDIA_PERM_CODE
+            );
+        }
+    }
+
+    private class ScreenBridge {
+        @JavascriptInterface
+        public void setOrientation(final String mode) {
+            runOnUiThread(() -> {
+                if ("landscape".equals(mode)) {
+                    setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE);
+                } else if ("portrait".equals(mode)) {
+                    setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT);
+                } else {
+                    setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_FULL_USER);
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void requestCameraPermission() {
+            runOnUiThread(() -> requestMediaPermissionsIfNeeded());
+        }
+    }
+}
+`;
+            fs.writeFileSync(mainActivityPath, javaSrc, "utf8");
+            console.log("Patched MainActivity.java with camera/mic runtime permission handler and AndroidScreen rotation bridge.");
           }
           '
 

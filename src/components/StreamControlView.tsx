@@ -4,13 +4,19 @@ import {
   Copy,
   ExternalLink,
   Eye,
+  Facebook,
   Radio,
   Send,
   Sliders,
   Tv,
   Youtube,
 } from 'lucide-react';
-import { parseYouTubeUrl } from '../shared/youtube.ts';
+import {
+  DEFAULT_FACEBOOK_RTMP_URL,
+  DEFAULT_YOUTUBE_RTMP_URL,
+  parseFacebookUrl,
+  parseYouTubeUrl,
+} from '../shared/youtube.ts';
 import type {
   BroadcastGraphicEvent,
   InningsSummary,
@@ -20,7 +26,8 @@ import type {
   Team,
 } from '../shared/types.ts';
 import type { SocketConnectionState } from '../hooks/useMatchSocket.ts';
-import { BroadcastScorebug } from './BroadcastScorebug.tsx';
+import { BroadcastScorebug, resolveThemeId } from './BroadcastScorebug.tsx';
+import { ScorecardThemePicker } from './ScorecardThemePicker.tsx';
 
 interface StreamControlViewProps {
   match: Match;
@@ -38,6 +45,7 @@ interface StreamControlViewProps {
     destinationLabel?: string;
     hasStreamKey?: boolean;
     youtubeUrl?: string;
+    facebookUrl?: string;
     rtmpStatus?: StreamSession['rtmpStatus'];
     rtmpError?: string;
     overlay?: Partial<StreamOverlaySettings>;
@@ -48,8 +56,8 @@ interface StreamControlViewProps {
 }
 
 const RTMP_PRESETS: Record<'youtube' | 'facebook' | 'rtmp', { label: string; url: string }> = {
-  youtube: { label: 'YouTube Live', url: 'rtmps://a.rtmp.youtube.com/live2' },
-  facebook: { label: 'Facebook Live', url: 'rtmps://live-api-s.facebook.com:443/rtmp/' },
+  youtube: { label: 'YouTube Live', url: DEFAULT_YOUTUBE_RTMP_URL },
+  facebook: { label: 'Facebook Live', url: DEFAULT_FACEBOOK_RTMP_URL },
   rtmp: { label: 'Custom RTMP', url: 'rtmp://your-ingest-server/live' },
 };
 
@@ -73,6 +81,8 @@ export const StreamControlView: React.FC<StreamControlViewProps> = ({
   const [destLabel, setDestLabel] = useState(streamSession.destinationLabel);
   const [ytInput, setYtInput] = useState(streamSession.youtubeUrl ?? '');
   const [ytFeedback, setYtFeedback] = useState<{ ok: boolean; text: string } | null>(null);
+  const [fbInput, setFbInput] = useState(streamSession.facebookUrl ?? '');
+  const [fbFeedback, setFbFeedback] = useState<{ ok: boolean; text: string } | null>(null);
   const [customHeadline, setCustomHeadline] = useState('');
   const [customSubline, setCustomSubline] = useState('');
 
@@ -83,6 +93,10 @@ export const StreamControlView: React.FC<StreamControlViewProps> = ({
   useEffect(() => {
     setYtInput(streamSession.youtubeUrl ?? '');
   }, [streamSession.youtubeUrl]);
+
+  useEffect(() => {
+    setFbInput(streamSession.facebookUrl ?? '');
+  }, [streamSession.facebookUrl]);
 
   useEffect(() => {
     if (!streamSession.isLive || !streamSession.startedAt) {
@@ -122,53 +136,54 @@ export const StreamControlView: React.FC<StreamControlViewProps> = ({
 
   return (
     <div className="space-y-5">
-      {/* Simple 4-Step Studio Flow */}
-      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+      {/* Editorial 4-Step Studio Bar */}
+      <div className="studio-inset grid grid-cols-2 sm:grid-cols-4 gap-2 p-2 rounded-xl">
         {[
-          { step: '1. Create Match', done: true, action: () => onNavigateTab('teams') },
-          { step: '2. Set Teams', done: Object.keys(teamsById).length >= 2, action: () => onNavigateTab('teams') },
-          { step: '3. Start Camera', done: false, action: () => onNavigateTab('camera') },
-          { step: '4. Go Live', done: streamSession.isLive, action: () => onUpdateSession({ isLive: !streamSession.isLive }) },
+          { num: '01', step: 'Match', done: true, action: () => onNavigateTab('teams') },
+          { num: '02', step: 'Teams', done: Object.keys(teamsById).length >= 2, action: () => onNavigateTab('teams') },
+          { num: '03', step: 'Camera', done: false, action: () => onNavigateTab('camera') },
+          { num: '04', step: 'Go Live', done: streamSession.isLive, action: () => onUpdateSession({ isLive: !streamSession.isLive }) },
         ].map((item) => (
           <button
-            key={item.step}
+            key={item.num}
             type="button"
             onClick={item.action}
-            className={`px-3 py-2.5 rounded-xl border text-left text-xs font-semibold transition-colors cursor-pointer min-h-[44px] flex items-center justify-between gap-2 ${
+            className={`px-3 py-2 rounded-lg text-left text-xs font-bold cursor-pointer min-h-[42px] flex items-center justify-between gap-2 btn-3d btn-3d-sm ${
               item.done
-                ? 'bg-[#14532D]/40 border-[#22C55E]/40 text-[#86EFAC]'
-                : 'bg-[#121720] border-white/10 text-[#CBD5E1] hover:bg-[#19212E]'
+                ? 'btn-3d-green'
+                : 'btn-3d-slate'
             }`}
           >
-            <span className="truncate">{item.step}</span>
+            <span className="truncate">
+              <span className="font-mono-num opacity-75 mr-1.5">{item.num}</span>
+              <span>{item.step}</span>
+            </span>
             {item.done && <Check className="w-3.5 h-3.5 shrink-0" />}
           </button>
         ))}
       </div>
 
       {/* Go Live Hero Control */}
-      <div className="rounded-2xl bg-[#121720] border border-white/10 p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+      <div className="studio-card rounded-2xl p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div className="space-y-1">
-          <div className="flex items-center gap-2.5 text-xs font-semibold">
-            <span
-              className={`w-2.5 h-2.5 rounded-full ${
-                streamSession.isLive ? 'bg-[#EF4444] animate-live-pulse' : socketStatus === 'connected' ? 'bg-[#22C55E]' : 'bg-[#F59E0B]'
-              }`}
-            />
-            <span className="text-white">
+          <div className="flex items-center gap-2 text-xs font-semibold">
+            {streamSession.isLive && (
+              <span className="w-2 h-2 rounded-full bg-[#EF4444] animate-live-pulse shrink-0" />
+            )}
+            <span className={streamSession.isLive ? 'text-[#FCA5A5]' : 'text-[#94A3B8]'}>
               {streamSession.isLive
-                ? `ON AIR · ${formatDuration(elapsedSec)}`
+                ? `On Air · ${formatDuration(elapsedSec)}`
                 : socketStatus === 'connected'
-                  ? 'Connected · Ready to Broadcast'
-                  : 'Connecting to live sync...'}
+                  ? 'Ready to broadcast'
+                  : 'Syncing studio...'}
             </span>
           </div>
-          <h2 className="font-display text-3xl font-bold text-white leading-tight">
+          <h2 className="font-display text-3xl font-bold text-white leading-tight tracking-tight">
             {match.title}
           </h2>
           <p className="text-xs text-[#8E9AAF] flex items-center gap-2 font-mono-num">
             <Eye className="w-3.5 h-3.5" />
-            <span>{streamSession.viewerCount} live viewer{streamSession.viewerCount === 1 ? '' : 's'}</span>
+            <span>{streamSession.viewerCount} watching</span>
             <span aria-hidden="true">·</span>
             <span>{streamSession.destinationLabel}</span>
           </p>
@@ -182,10 +197,10 @@ export const StreamControlView: React.FC<StreamControlViewProps> = ({
               hasStreamKey: Boolean(streamKey.trim()),
             })
           }
-          className={`px-7 py-4 rounded-2xl font-display text-2xl font-bold tracking-wide inline-flex items-center justify-center gap-2.5 cursor-pointer transition-all shrink-0 min-h-[58px] ${
+          className={`px-7 py-4 rounded-2xl font-display text-2xl font-black tracking-wide inline-flex items-center justify-center gap-2.5 cursor-pointer shrink-0 min-h-[58px] btn-3d ${
             streamSession.isLive
-              ? 'bg-[#DC2626] hover:bg-[#B91C1C] text-white'
-              : 'bg-[#16A34A] hover:bg-[#15803D] text-white'
+              ? 'btn-3d-red'
+              : 'btn-3d-green'
           }`}
         >
           <Radio className="w-5 h-5" />
@@ -249,7 +264,7 @@ export const StreamControlView: React.FC<StreamControlViewProps> = ({
             </p>
           </div>
 
-          <div className="grid grid-cols-4 gap-1.5">
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
             {([
               ['link', 'Web Link'],
               ['youtube', 'YouTube'],
@@ -266,13 +281,25 @@ export const StreamControlView: React.FC<StreamControlViewProps> = ({
                     destinationLabel: key === 'link' ? 'Live Score Link' : RTMP_PRESETS[key].label,
                   });
                 }}
-                className={`py-2 px-1 rounded-lg text-[11px] font-semibold border cursor-pointer min-h-[38px] ${
+                className={`py-2 px-2 rounded-xl text-[11px] font-extrabold cursor-pointer min-h-[42px] inline-flex items-center justify-center gap-1.5 btn-3d btn-3d-sm ${
                   streamSession.platform === key
-                    ? 'bg-[#16A34A] text-white border-[#22C55E]'
-                    : 'bg-[#19212E] text-[#CBD5E1] border-white/10'
+                    ? key === 'facebook'
+                      ? 'btn-3d-facebook'
+                      : key === 'youtube'
+                        ? 'btn-3d-youtube'
+                        : key === 'rtmp'
+                          ? 'btn-3d-indigo'
+                          : 'btn-3d-green'
+                    : key === 'facebook'
+                      ? 'btn-3d-facebook opacity-80'
+                      : key === 'youtube'
+                        ? 'btn-3d-youtube opacity-80'
+                        : 'btn-3d-dark'
                 }`}
               >
-                {label}
+                {key === 'youtube' && <Youtube className="w-3.5 h-3.5 shrink-0" />}
+                {key === 'facebook' && <Facebook className="w-3.5 h-3.5 shrink-0" />}
+                <span>{label}</span>
               </button>
             ))}
           </div>
@@ -341,7 +368,7 @@ export const StreamControlView: React.FC<StreamControlViewProps> = ({
               />
               <button
                 type="submit"
-                className="px-3.5 py-2 rounded-xl bg-[#DC2626] hover:bg-[#B91C1C] text-xs font-bold text-white cursor-pointer min-h-[40px] shrink-0"
+                className="px-3.5 py-2 rounded-xl btn-3d btn-3d-sm btn-3d-youtube text-xs font-extrabold cursor-pointer min-h-[40px] shrink-0"
               >
                 Connect
               </button>
@@ -353,32 +380,107 @@ export const StreamControlView: React.FC<StreamControlViewProps> = ({
             )}
           </div>
 
+          <div className="block text-[11px] font-semibold text-[#8E9AAF] space-y-1">
+            <span className="inline-flex items-center gap-1.5 text-[#93C5FD]">
+              <Facebook className="w-3.5 h-3.5 text-[#1877F2]" />
+              <span>Facebook Live / Page Link (Viewers watch here)</span>
+            </span>
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                const trimmed = fbInput.trim();
+                if (!trimmed) {
+                  await onUpdateSession({ facebookUrl: '' });
+                  setFbFeedback({ ok: true, text: 'Facebook link cleared.' });
+                  return;
+                }
+                const parsed = parseFacebookUrl(trimmed);
+                if (!parsed) {
+                  setFbFeedback({
+                    ok: false,
+                    text: 'Please paste a valid Facebook link (e.g. facebook.com/YourPage/live or fb.watch/...).',
+                  });
+                  return;
+                }
+                await onUpdateSession({
+                  facebookUrl: parsed.cleanUrl,
+                  platform: 'facebook',
+                  destinationLabel: 'Facebook Live',
+                  hasStreamKey: Boolean(streamKey.trim()),
+                });
+                setFbFeedback({ ok: true, text: 'Facebook Live link connected! Spectators see a Watch on Facebook button on your Live Score Link.' });
+              }}
+              className="flex items-center gap-2"
+            >
+              <input
+                type="url"
+                value={fbInput}
+                onChange={(e) => setFbInput(e.target.value)}
+                placeholder="https://facebook.com/YourPage/live or fb.watch/..."
+                className="flex-1 min-w-0 rounded-xl bg-[#0A0D12] border border-[#1877F2]/40 px-3 py-2 text-sm text-white placeholder-[#64748B]"
+              />
+              <button
+                type="submit"
+                className="px-3.5 py-2 rounded-xl btn-3d btn-3d-sm btn-3d-facebook text-xs font-extrabold cursor-pointer min-h-[40px] shrink-0"
+              >
+                Connect
+              </button>
+            </form>
+            {fbFeedback && (
+              <div className={`text-[11px] font-medium pt-0.5 ${fbFeedback.ok ? 'text-[#4ADE80]' : 'text-[#FCA5A5]'}`}>
+                {fbFeedback.text}
+              </div>
+            )}
+          </div>
+
           {streamSession.platform !== 'link' && (
             <div className="space-y-2.5 pt-1">
               <input
                 type="text"
                 value={rtmpUrl}
                 onChange={(e) => onChangeRtmpUrl(e.target.value)}
-                placeholder="rtmps://a.rtmp.youtube.com/live2"
+                placeholder={
+                  streamSession.platform === 'facebook'
+                    ? DEFAULT_FACEBOOK_RTMP_URL
+                    : DEFAULT_YOUTUBE_RTMP_URL
+                }
                 className="w-full rounded-xl bg-[#0A0D12] border border-white/10 px-3 py-2.5 text-xs font-mono text-white"
               />
               <input
                 type="password"
                 value={streamKey}
                 onChange={(e) => onChangeStreamKey(e.target.value)}
-                placeholder="Paste YouTube Stream Key (stays in memory only)"
+                placeholder={
+                  streamSession.platform === 'facebook'
+                    ? 'Paste Facebook Stream Key (stays in memory only)'
+                    : streamSession.platform === 'youtube'
+                      ? 'Paste YouTube Stream Key (stays in memory only)'
+                      : 'Paste RTMP Stream Key (stays in memory only)'
+                }
                 className="w-full rounded-xl bg-[#0A0D12] border border-amber-400/35 px-3 py-2.5 text-xs font-mono text-white"
               />
-              <div className="flex items-center justify-between gap-2">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                 <p className="text-[11px] text-[#8E9AAF] leading-relaxed">
-                  Paste your YouTube Studio Stream Key here, then tap <strong>Start Camera Broadcast</strong> to push live video + scorecard directly to YouTube.
+                  {streamSession.platform === 'facebook' ? (
+                    <>
+                      Get your key in <strong>Facebook Live Producer → Use Stream Key</strong>, paste it above, then open Camera Live to stream directly to Facebook.
+                    </>
+                  ) : (
+                    <>
+                      Paste your <strong>YouTube Studio → Go Live → Stream Key</strong> here, then open Camera Live to push live video + scorecard directly.
+                    </>
+                  )}
                 </p>
                 <button
                   type="button"
                   onClick={() => onNavigateTab('camera')}
-                  className="px-3 py-2 rounded-xl bg-[#DC2626] text-white text-[11px] font-bold whitespace-nowrap cursor-pointer shrink-0"
+                  className={`px-3.5 py-2 rounded-xl text-[11px] font-extrabold whitespace-nowrap cursor-pointer shrink-0 min-h-[40px] btn-3d btn-3d-sm ${
+                    streamSession.platform === 'facebook'
+                      ? 'btn-3d-facebook'
+                      : 'btn-3d-youtube'
+                  }`}
                 >
-                  Open Camera Live →
+                  Open {streamSession.platform === 'facebook' ? 'Facebook' : 'Camera'} Live →
                 </button>
               </div>
             </div>
@@ -388,28 +490,26 @@ export const StreamControlView: React.FC<StreamControlViewProps> = ({
 
       {/* Broadcast Graphics Desk */}
       <div className="rounded-2xl bg-[#121720] border border-white/10 p-5 space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <h3 className="text-sm font-semibold text-white">Broadcast Overlay &amp; Graphics Desk</h3>
-            <p className="text-xs text-[#8E9AAF]">Changes push live to the camera feed and every spectator screen.</p>
-          </div>
-          <div className="flex items-center gap-1.5">
-            {(['obsidian', 'pitch', 'classic'] as const).map((theme) => (
-              <button
-                key={theme}
-                type="button"
-                onClick={() => onUpdateSession({ overlay: { lowerThirdTheme: theme } })}
-                className={`px-3 py-1.5 rounded-lg text-[11px] font-semibold capitalize border cursor-pointer ${
-                  streamSession.overlay.lowerThirdTheme === theme
-                    ? 'bg-white text-[#0A0D12] border-white'
-                    : 'bg-[#19212E] text-[#CBD5E1] border-white/10'
-                }`}
-              >
-                {theme}
-              </button>
-            ))}
-          </div>
+        <div>
+          <h3 className="text-sm font-semibold text-white">Broadcast Overlay &amp; Graphics Desk</h3>
+          <p className="text-xs text-[#8E9AAF]">Changes push live to the camera feed and every spectator screen.</p>
         </div>
+
+        <ScorecardThemePicker
+          compact
+          selectedThemeId={resolveThemeId(streamSession.overlay)}
+          selectedSize={streamSession.overlay.scorecardSize ?? 'lg'}
+          powerplayLabel={streamSession.overlay.powerplayLabel ?? ''}
+          onSelectTheme={(scorecardThemeId) =>
+            onUpdateSession({ overlay: { scorecardThemeId } })
+          }
+          onSelectSize={(scorecardSize) =>
+            onUpdateSession({ overlay: { scorecardSize } })
+          }
+          onSelectPowerplay={(powerplayLabel) =>
+            onUpdateSession({ overlay: { powerplayLabel } })
+          }
+        />
 
         {/* Live Lower-Third Preview */}
         <BroadcastScorebug

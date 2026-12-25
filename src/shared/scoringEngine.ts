@@ -413,10 +413,28 @@ export function detectGraphicForBall(
 
   if (ball.isWicket) {
     const dismissedName = getPlayerName(battingTeam, ball.dismissedPlayerId || ball.batterId);
+    const prevRecent = prevSummary.recentBalls;
+    const lastTwoWickets =
+      prevRecent.length >= 2 &&
+      prevRecent[prevRecent.length - 1]?.isWicket &&
+      prevRecent[prevRecent.length - 2]?.isWicket &&
+      prevRecent[prevRecent.length - 1]?.bowlerId === ball.bowlerId &&
+      prevRecent[prevRecent.length - 2]?.bowlerId === ball.bowlerId;
+    if (lastTwoWickets) {
+      return {
+        id: `gfx-${now}`,
+        type: 'HAT_TRICK',
+        headline: 'HAT-TRICK!',
+        subline: `${getShortName(bowlerName)} takes 3 in 3!`,
+        meta: `${dismissedName} · ${nextSummary.totalRuns}/${nextSummary.wickets}`,
+        accent: 'crimson',
+        timestamp: now,
+      };
+    }
     return {
       id: `gfx-${now}`,
       type: 'WICKET',
-      headline: 'WICKET',
+      headline: 'WICKET!',
       subline: `${dismissedName} · ${ball.wicketType ?? 'Out'}`,
       meta: `${nextSummary.totalRuns}/${nextSummary.wickets} (${nextSummary.oversDisplay})`,
       accent: 'crimson',
@@ -424,7 +442,7 @@ export function detectGraphicForBall(
     };
   }
 
-  // Check milestone 100 / 50
+  // Check milestone 100 / 50 for batter
   const prevBat = prevSummary.batters.find((b) => b.playerId === ball.batterId);
   const nextBat = nextSummary.batters.find((b) => b.playerId === ball.batterId);
   if (prevBat && nextBat) {
@@ -432,7 +450,7 @@ export function detectGraphicForBall(
       return {
         id: `gfx-${now}`,
         type: 'CENTURY',
-        headline: 'CENTURY',
+        headline: 'CENTURY! 100',
         subline: `${batterName} reaches ${nextBat.runs}* (${nextBat.balls}b)`,
         meta: `${nextBat.fours} fours · ${nextBat.sixes} sixes`,
         accent: 'amber',
@@ -443,7 +461,7 @@ export function detectGraphicForBall(
       return {
         id: `gfx-${now}`,
         type: 'FIFTY',
-        headline: 'HALF CENTURY',
+        headline: 'HALF CENTURY! 50',
         subline: `${batterName} reaches ${nextBat.runs}* (${nextBat.balls}b)`,
         meta: `SR ${nextBat.strikeRate}`,
         accent: 'amber',
@@ -452,13 +470,14 @@ export function detectGraphicForBall(
     }
   }
 
+  // Check SIX & FOUR before team milestone so big shots always celebrate loudly
   if (ball.runsOffBat === 6) {
     return {
       id: `gfx-${now}`,
       type: 'SIX',
-      headline: 'SIX',
-      subline: `${batterName} clears the rope`,
-      meta: `Off ${getShortName(bowlerName)} · ${nextSummary.totalRuns}/${nextSummary.wickets}`,
+      headline: 'SIX!',
+      subline: `${batterName} smashes a MAXIMUM!`,
+      meta: `Off ${getShortName(bowlerName)} · ${nextSummary.totalRuns}/${nextSummary.wickets} (${nextSummary.oversDisplay})`,
       accent: 'amber',
       timestamp: now,
     };
@@ -468,12 +487,27 @@ export function detectGraphicForBall(
     return {
       id: `gfx-${now}`,
       type: 'FOUR',
-      headline: 'FOUR',
-      subline: `${batterName} finds the boundary`,
-      meta: `Off ${getShortName(bowlerName)} · ${nextSummary.totalRuns}/${nextSummary.wickets}`,
+      headline: 'FOUR!',
+      subline: `${batterName} cracks a boundary!`,
+      meta: `Off ${getShortName(bowlerName)} · ${nextSummary.totalRuns}/${nextSummary.wickets} (${nextSummary.oversDisplay})`,
       accent: 'pitch',
       timestamp: now,
     };
+  }
+
+  // Team milestone celebrations (50, 100, 150, 200, 250, 300)
+  for (const ms of [300, 250, 200, 150, 100, 50]) {
+    if (prevSummary.totalRuns < ms && nextSummary.totalRuns >= ms) {
+      return {
+        id: `gfx-${now}`,
+        type: 'MILESTONE',
+        headline: `${battingTeam?.shortName ?? 'TEAM'} ${ms} UP!`,
+        subline: `Team brings up ${ms} in ${nextSummary.oversDisplay} overs`,
+        meta: `CRR ${nextSummary.runRate.toFixed(2)} · ${nextSummary.totalRuns}/${nextSummary.wickets}`,
+        accent: 'amber',
+        timestamp: now,
+      };
+    }
   }
 
   if (ball.extraType === 'NB') {

@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import {
   Check,
+  Flag,
   Pencil,
   Plus,
   Trash2,
@@ -17,6 +18,12 @@ import type {
   Team,
 } from '../shared/types.ts';
 import { computeCareerStats, computeInningsSummary } from '../shared/scoringEngine.ts';
+import {
+  CRICKET_COUNTRIES,
+  findCountryByCodeOrName,
+  resolveTeamCountry,
+} from '../shared/countryFlags.ts';
+import { CountryFlag } from './CountryFlag.tsx';
 
 interface TeamsViewProps {
   teams: Team[];
@@ -27,9 +34,10 @@ interface TeamsViewProps {
     name: string;
     shortName: string;
     accentColor: string;
+    flag?: string;
     city?: string;
     players: Array<Omit<Player, 'id'>>;
-  }) => Promise<void>;
+  }) => Promise<Team | null>;
   onUpdateTeam: (teamId: string, patch: Partial<Team>) => Promise<void>;
   onCreateMatch: (payload: {
     title: string;
@@ -77,7 +85,16 @@ export const TeamsView: React.FC<TeamsViewProps> = ({
   const [teamName, setTeamName] = useState('');
   const [teamShort, setTeamShort] = useState('');
   const [teamCity, setTeamCity] = useState('');
+  const [teamFlag, setTeamFlag] = useState('');
   const [teamColor, setTeamColor] = useState('#16A34A');
+
+  // Quick Country Flag VS Match Launcher state (India vs Pakistan etc. in 1 tap!)
+  const [showCountryVs, setShowCountryVs] = useState(false);
+  const [countrySlot, setCountrySlot] = useState<'A' | 'B'>('A');
+  const [countryA, setCountryA] = useState('IND');
+  const [countryB, setCountryB] = useState('PAK');
+  const [countryOvers, setCountryOvers] = useState(20);
+  const [countryLaunching, setCountryLaunching] = useState(false);
 
   // Add player to selected team
   const [playerName, setPlayerName] = useState('');
@@ -90,6 +107,7 @@ export const TeamsView: React.FC<TeamsViewProps> = ({
   const [editTeamName, setEditTeamName] = useState('');
   const [editTeamShort, setEditTeamShort] = useState('');
   const [editTeamCity, setEditTeamCity] = useState('');
+  const [editTeamFlag, setEditTeamFlag] = useState('');
 
   const [editingPlayerId, setEditingPlayerId] = useState<string | null>(null);
   const [editPlayerName, setEditPlayerName] = useState('');
@@ -163,6 +181,7 @@ export const TeamsView: React.FC<TeamsViewProps> = ({
       name: teamName.trim(),
       shortName: (teamShort.trim() || teamName.trim().slice(0, 3)).toUpperCase(),
       accentColor: teamColor,
+      flag: teamFlag || undefined,
       city: teamCity.trim() || undefined,
       players: [
         { name: 'Captain', role: 'All-Rounder', jerseyNumber: 1 },
@@ -174,7 +193,61 @@ export const TeamsView: React.FC<TeamsViewProps> = ({
     setTeamName('');
     setTeamShort('');
     setTeamCity('');
+    setTeamFlag('');
     setShowTeamModal(false);
+  };
+
+  const ensureCountryTeam = async (code: string): Promise<Team | null> => {
+    const info = findCountryByCodeOrName(code);
+    if (!info) return null;
+    const existing = teams.find((t) => {
+      const resolved = resolveTeamCountry(t);
+      return resolved?.code === info.code;
+    });
+    if (existing) return existing;
+    return await onCreateTeam({
+      name: info.name,
+      shortName: info.code,
+      accentColor: info.accentColor,
+      flag: info.code,
+      city: `${info.name} National XI`,
+      players: [
+        { name: `${info.code} Opener 1`, role: 'Batter', jerseyNumber: 1 },
+        { name: `${info.code} Opener 2`, role: 'Batter', jerseyNumber: 7 },
+        { name: `${info.code} Captain`, role: 'All-Rounder', jerseyNumber: 18 },
+        { name: `${info.code} Keeper`, role: 'Wicketkeeper', jerseyNumber: 12 },
+        { name: `${info.code} Strike Bowler`, role: 'Bowler', jerseyNumber: 99 },
+        { name: `${info.code} Spinner`, role: 'Bowler', jerseyNumber: 8 },
+      ],
+    });
+  };
+
+  const launchCountryVsMatch = async () => {
+    if (!countryA || !countryB || countryA === countryB || countryLaunching) return;
+    setCountryLaunching(true);
+    try {
+      const teamA = await ensureCountryTeam(countryA);
+      const teamB = await ensureCountryTeam(countryB);
+      if (!teamA || !teamB) return;
+      const infoA = findCountryByCodeOrName(countryA);
+      const infoB = findCountryByCodeOrName(countryB);
+      const fmt: MatchFormat =
+        countryOvers === 20 ? 'T20' : countryOvers === 50 ? 'ODI' : 'CUSTOM';
+      await onCreateMatch({
+        title: `${infoA?.name ?? teamA.name} vs ${infoB?.name ?? teamB.name}`,
+        venue: 'International Stadium',
+        format: fmt,
+        oversPerInnings: countryOvers,
+        inningsPerTeam: 1,
+        teamAId: teamA.id,
+        teamBId: teamB.id,
+        tossWinnerId: teamA.id,
+        tossDecision: 'bat',
+      });
+      setShowCountryVs(false);
+    } finally {
+      setCountryLaunching(false);
+    }
   };
 
   const addPlayer = async (e: React.FormEvent) => {
@@ -208,6 +281,7 @@ export const TeamsView: React.FC<TeamsViewProps> = ({
     setEditTeamName(activeTeam.name);
     setEditTeamShort(activeTeam.shortName);
     setEditTeamCity(activeTeam.city ?? '');
+    setEditTeamFlag(activeTeam.flag ?? resolveTeamCountry(activeTeam)?.code ?? '');
     setEditingTeam(true);
   };
 
@@ -217,6 +291,7 @@ export const TeamsView: React.FC<TeamsViewProps> = ({
     await onUpdateTeam(activeTeam.id, {
       name: editTeamName.trim(),
       shortName: (editTeamShort.trim() || editTeamName.trim().slice(0, 3)).toUpperCase(),
+      flag: editTeamFlag || undefined,
       city: editTeamCity.trim() || undefined,
     });
     setEditingTeam(false);
@@ -249,7 +324,7 @@ export const TeamsView: React.FC<TeamsViewProps> = ({
     <div className="space-y-4">
       {/* Sub-tabs */}
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="inline-flex p-1 rounded-xl bg-[#121720] border border-white/10">
+        <div className="inline-flex gap-1.5 p-1.5 rounded-xl bg-[#0D121B] border border-white/10">
           {([
             ['matches', 'Matches'],
             ['teams', 'Teams'],
@@ -259,8 +334,8 @@ export const TeamsView: React.FC<TeamsViewProps> = ({
               key={key}
               type="button"
               onClick={() => setSection(key)}
-              className={`px-4 py-2 rounded-lg text-xs font-semibold transition-colors cursor-pointer min-h-[38px] ${
-                section === key ? 'bg-[#222C3C] text-white' : 'text-[#8E9AAF] hover:text-white'
+              className={`px-4 py-2 rounded-lg text-xs font-bold cursor-pointer min-h-[38px] btn-3d btn-3d-sm ${
+                section === key ? 'btn-3d-blue' : 'btn-3d-dark'
               }`}
             >
               {label}
@@ -268,11 +343,19 @@ export const TeamsView: React.FC<TeamsViewProps> = ({
           ))}
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setShowCountryVs((v) => !v)}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl btn-3d btn-3d-sm btn-3d-facebook text-xs font-extrabold cursor-pointer min-h-[42px]"
+          >
+            <Flag className="w-3.5 h-3.5 text-[#FDE047]" />
+            <span>Country Flag VS</span>
+          </button>
           <button
             type="button"
             onClick={() => setShowTeamModal(true)}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-[#19212E] border border-white/10 text-xs font-semibold text-white hover:bg-[#222C3C] cursor-pointer min-h-[42px]"
+            className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl btn-3d btn-3d-sm btn-3d-indigo text-xs font-bold cursor-pointer min-h-[42px]"
           >
             <Users className="w-3.5 h-3.5" />
             <span>New Team</span>
@@ -286,13 +369,148 @@ export const TeamsView: React.FC<TeamsViewProps> = ({
               setShowMatchModal(true);
             }}
             disabled={teams.length < 2}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-[#16A34A] text-xs font-bold text-white hover:bg-[#15803D] cursor-pointer min-h-[42px] disabled:opacity-45"
+            className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl btn-3d btn-3d-sm btn-3d-green text-xs font-extrabold cursor-pointer min-h-[42px] disabled:opacity-45"
           >
             <Plus className="w-4 h-4" />
             <span>New Match</span>
           </button>
         </div>
       </div>
+
+      {/* 1-TAP COUNTRY FLAG VS MATCH BUILDER (ALL 24 CRICKET NATIONS) */}
+      {showCountryVs && (
+        <div className="rounded-2xl bg-[#101624] border border-[#60A5FA]/40 p-4 space-y-4">
+          <div className="flex items-center justify-between gap-2">
+            <div>
+              <h3 className="text-sm font-extrabold text-white flex items-center gap-2">
+                <Flag className="w-4 h-4 text-[#F5B742]" />
+                <span>Quick Country Flag VS Match</span>
+              </h3>
+              <p className="text-[11px] text-[#94A3B8] mt-0.5">
+                Pick any 2 cricket countries — flags show automatically on Score, Camera &amp; Live Streams!
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setShowCountryVs(false)}
+              className="p-1.5 text-[#94A3B8] hover:text-white cursor-pointer"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+
+          {/* Big Flag A vs Flag B Selector Slots */}
+          <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-2.5">
+            <button
+              type="button"
+              onClick={() => setCountrySlot('A')}
+              className={`rounded-xl p-3 border-2 flex items-center justify-center gap-2.5 cursor-pointer transition-colors ${
+                countrySlot === 'A'
+                  ? 'bg-[#1E293B] border-[#F5B742] text-white'
+                  : 'bg-[#0A0D12] border-white/10 text-[#CBD5E1]'
+              }`}
+            >
+              <CountryFlag country={countryA} size="lg" />
+              <div className="text-left leading-tight min-w-0">
+                <div className="text-[10px] font-bold uppercase text-[#F5B742]">Team 1</div>
+                <div className="text-sm font-black truncate">
+                  {findCountryByCodeOrName(countryA)?.name ?? countryA}
+                </div>
+              </div>
+            </button>
+
+            <div className="font-display text-2xl font-black text-[#F5B742] px-1">VS</div>
+
+            <button
+              type="button"
+              onClick={() => setCountrySlot('B')}
+              className={`rounded-xl p-3 border-2 flex items-center justify-center gap-2.5 cursor-pointer transition-colors ${
+                countrySlot === 'B'
+                  ? 'bg-[#1E293B] border-[#F5B742] text-white'
+                  : 'bg-[#0A0D12] border-white/10 text-[#CBD5E1]'
+              }`}
+            >
+              <CountryFlag country={countryB} size="lg" />
+              <div className="text-left leading-tight min-w-0">
+                <div className="text-[10px] font-bold uppercase text-[#60A5FA]">Team 2</div>
+                <div className="text-sm font-black truncate">
+                  {findCountryByCodeOrName(countryB)?.name ?? countryB}
+                </div>
+              </div>
+            </button>
+          </div>
+
+          {/* All 24 Cricket Nations Flag Grid */}
+          <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-6 gap-2">
+            {CRICKET_COUNTRIES.map((c) => {
+              const isA = countryA === c.code;
+              const isB = countryB === c.code;
+              return (
+                <button
+                  key={c.code}
+                  type="button"
+                  onClick={() => {
+                    if (countrySlot === 'A') {
+                      setCountryA(c.code);
+                      if (countryB === c.code) {
+                        const alt = CRICKET_COUNTRIES.find((x) => x.code !== c.code);
+                        if (alt) setCountryB(alt.code);
+                      }
+                      setCountrySlot('B');
+                    } else {
+                      setCountryB(c.code);
+                      if (countryA === c.code) {
+                        const alt = CRICKET_COUNTRIES.find((x) => x.code !== c.code);
+                        if (alt) setCountryA(alt.code);
+                      }
+                    }
+                  }}
+                  className={`flex items-center gap-1.5 px-2 py-2 rounded-lg text-left cursor-pointer min-h-[40px] btn-3d btn-3d-sm ${
+                    isA
+                      ? 'btn-3d-gold'
+                      : isB
+                        ? 'btn-3d-facebook'
+                        : 'btn-3d-slate'
+                  }`}
+                >
+                  <CountryFlag country={c} size="sm" />
+                  <span className="text-[11px] font-extrabold truncate">{c.code}</span>
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+            <div className="flex items-center gap-1.5">
+              <span className="text-[11px] font-semibold text-[#94A3B8] mr-1">Overs:</span>
+              {[5, 10, 20, 50].map((ov) => (
+                <button
+                  key={ov}
+                  type="button"
+                  onClick={() => setCountryOvers(ov)}
+                  className={`px-2.5 py-1.5 rounded-lg text-xs font-extrabold cursor-pointer btn-3d btn-3d-sm ${
+                    countryOvers === ov
+                      ? 'btn-3d-green'
+                      : 'btn-3d-dark'
+                  }`}
+                >
+                  {ov === 20 ? 'T20' : ov === 50 ? 'ODI' : `${ov} ov`}
+                </button>
+              ))}
+            </div>
+            <button
+              type="button"
+              disabled={countryLaunching || countryA === countryB}
+              onClick={() => void launchCountryVsMatch()}
+              className="px-5 py-2.5 rounded-xl btn-3d btn-3d-green text-xs font-extrabold inline-flex items-center gap-2 cursor-pointer disabled:opacity-50 min-h-[42px]"
+            >
+              <CountryFlag country={countryA} size="xs" />
+              <span>{countryLaunching ? 'Starting...' : `Start ${countryA} vs ${countryB}`}</span>
+              <CountryFlag country={countryB} size="xs" />
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* MATCHES LIST */}
       {section === 'matches' && (
@@ -326,12 +544,17 @@ export const TeamsView: React.FC<TeamsViewProps> = ({
                   </span>
                 </div>
 
-                <div className="flex items-center justify-between py-2 border-y border-white/8 text-sm font-mono-num">
-                  <span className="font-semibold text-white">
-                    {tA?.shortName ?? 'A'} vs {tB?.shortName ?? 'B'}
+                <div className="flex items-center justify-between gap-2 py-2 border-y border-white/8 text-sm font-mono-num">
+                  <span className="inline-flex items-center gap-1.5 font-bold text-white flex-wrap">
+                    <CountryFlag team={tA} size="sm" />
+                    <span>{tA?.shortName ?? 'A'}</span>
+                    <span className="text-[11px] font-black text-[#F5B742]">VS</span>
+                    <CountryFlag team={tB} size="sm" />
+                    <span>{tB?.shortName ?? 'B'}</span>
                   </span>
-                  <span className="font-bold text-[#FDE68A]">
-                    {tBat?.shortName} {inn.totalRuns}/{inn.wickets} ({inn.oversDisplay})
+                  <span className="inline-flex items-center gap-1.5 font-bold text-[#FDE68A] shrink-0">
+                    <CountryFlag team={tBat} size="xs" />
+                    <span>{tBat?.shortName} {inn.totalRuns}/{inn.wickets} ({inn.oversDisplay})</span>
                   </span>
                 </div>
 
@@ -381,13 +604,20 @@ export const TeamsView: React.FC<TeamsViewProps> = ({
               >
                 <div className="flex items-center gap-3 min-w-0">
                   <span
-                    className="w-10 h-10 rounded-xl flex items-center justify-center font-display font-bold text-white text-lg shrink-0"
+                    className="w-10 h-10 rounded-xl flex items-center justify-center font-display font-bold text-white text-lg shrink-0 overflow-hidden"
                     style={{ backgroundColor: t.accentColor }}
                   >
-                    {t.shortName}
+                    {resolveTeamCountry(t) ? (
+                      <CountryFlag team={t} size="md" className="border-0 rounded-none w-full h-full" />
+                    ) : (
+                      t.shortName
+                    )}
                   </span>
                   <div className="min-w-0">
-                    <div className="text-sm font-bold text-white truncate">{t.name}</div>
+                    <div className="text-sm font-bold text-white truncate flex items-center gap-1.5">
+                      <span>{t.name}</span>
+                      <span className="text-[10px] font-mono text-[#94A3B8]">{t.shortName}</span>
+                    </div>
                     <div className="text-xs text-[#8E9AAF]">{t.players.length} players</div>
                   </div>
                 </div>
@@ -417,6 +647,35 @@ export const TeamsView: React.FC<TeamsViewProps> = ({
                       className="rounded-lg bg-[#121720] border border-white/12 px-3 py-2 text-sm font-mono-num uppercase text-white"
                     />
                   </div>
+                  <div className="space-y-1.5">
+                    <div className="text-[11px] font-semibold text-[#94A3B8]">Country Flag (optional)</div>
+                    <div className="flex flex-wrap gap-1 max-h-24 overflow-y-auto p-1 rounded-lg bg-[#121720] border border-white/10">
+                      <button
+                        type="button"
+                        onClick={() => setEditTeamFlag('')}
+                        className={`px-2 py-1 rounded text-[10px] font-bold border cursor-pointer ${
+                          !editTeamFlag ? 'bg-[#19212E] border-amber-400 text-white' : 'border-transparent text-[#94A3B8]'
+                        }`}
+                      >
+                        None
+                      </button>
+                      {CRICKET_COUNTRIES.map((c) => (
+                        <button
+                          key={c.code}
+                          type="button"
+                          onClick={() => setEditTeamFlag(c.code)}
+                          className={`inline-flex items-center gap-1 px-1.5 py-1 rounded text-[10px] font-bold border cursor-pointer ${
+                            editTeamFlag === c.code
+                              ? 'bg-[#F5B742]/20 border-[#F5B742] text-white'
+                              : 'border-transparent text-[#CBD5E1] hover:bg-[#19212E]'
+                          }`}
+                        >
+                          <CountryFlag country={c} size="xs" />
+                          <span>{c.code}</span>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
                   <div className="flex flex-wrap gap-2">
                     <input
                       type="text"
@@ -444,7 +703,10 @@ export const TeamsView: React.FC<TeamsViewProps> = ({
               ) : (
                 <div className="flex items-center justify-between gap-2">
                   <div>
-                    <h3 className="font-display text-2xl font-bold text-white">{activeTeam.name}</h3>
+                    <h3 className="font-display text-2xl font-bold text-white flex items-center gap-2">
+                      <CountryFlag team={activeTeam} size="md" />
+                      <span>{activeTeam.name}</span>
+                    </h3>
                     <p className="text-xs text-[#8E9AAF]">{activeTeam.city ?? 'Club squad'} · {activeTeam.players.length} registered players</p>
                   </div>
                   <button
@@ -803,10 +1065,13 @@ export const TeamsView: React.FC<TeamsViewProps> = ({
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-4">
           <form
             onSubmit={submitNewTeam}
-            className="w-full max-w-sm rounded-2xl bg-[#121720] border border-white/15 p-5 space-y-3.5"
+            className="w-full max-w-md rounded-2xl bg-[#121720] border border-white/15 p-5 space-y-3.5 max-h-[90vh] overflow-y-auto"
           >
             <div className="flex items-center justify-between">
-              <h3 className="font-display text-2xl font-bold text-white">Create Team</h3>
+              <h3 className="font-display text-2xl font-bold text-white flex items-center gap-2">
+                {teamFlag && <CountryFlag country={teamFlag} size="md" />}
+                <span>Create Team</span>
+              </h3>
               <button
                 type="button"
                 onClick={() => setShowTeamModal(false)}
@@ -815,12 +1080,40 @@ export const TeamsView: React.FC<TeamsViewProps> = ({
                 <X className="w-5 h-5" />
               </button>
             </div>
+            <div className="space-y-1.5">
+              <div className="text-[11px] font-semibold text-[#94A3B8]">
+                Quick Country Flag Pick (auto-fills Name, Code &amp; Color)
+              </div>
+              <div className="grid grid-cols-4 gap-1 max-h-36 overflow-y-auto p-1.5 rounded-xl bg-[#0A0D12] border border-white/10">
+                {CRICKET_COUNTRIES.map((c) => (
+                  <button
+                    key={c.code}
+                    type="button"
+                    onClick={() => {
+                      setTeamFlag(c.code);
+                      setTeamName(c.name);
+                      setTeamShort(c.code);
+                      setTeamColor(c.accentColor);
+                      setTeamCity(`${c.name} National XI`);
+                    }}
+                    className={`flex items-center gap-1 px-1.5 py-1.5 rounded-lg text-[10px] font-bold border cursor-pointer ${
+                      teamFlag === c.code
+                        ? 'bg-[#F5B742]/20 border-[#F5B742] text-white'
+                        : 'border-transparent text-[#CBD5E1] hover:bg-[#19212E]'
+                    }`}
+                  >
+                    <CountryFlag country={c} size="xs" />
+                    <span className="truncate">{c.code}</span>
+                  </button>
+                ))}
+              </div>
+            </div>
             <input
               type="text"
               required
               value={teamName}
               onChange={(e) => setTeamName(e.target.value)}
-              placeholder="Team name"
+              placeholder="Team name (e.g., India)"
               className="w-full rounded-xl bg-[#0A0D12] border border-white/10 px-3 py-2.5 text-sm text-white"
             />
             <div className="grid grid-cols-2 gap-3">
@@ -829,7 +1122,7 @@ export const TeamsView: React.FC<TeamsViewProps> = ({
                 maxLength={4}
                 value={teamShort}
                 onChange={(e) => setTeamShort(e.target.value.toUpperCase())}
-                placeholder="Code (e.g. RVS)"
+                placeholder="Code (e.g. IND)"
                 className="rounded-xl bg-[#0A0D12] border border-white/10 px-3 py-2.5 text-sm font-mono uppercase text-white"
               />
               <input

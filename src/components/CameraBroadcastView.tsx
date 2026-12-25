@@ -5,21 +5,31 @@ import {
   Camera,
   CameraOff,
   CircleDot,
+  Crown,
   Download,
+  Eye,
+  Facebook,
   Globe,
+  Maximize2,
   Mic,
   MicOff,
+  Minimize2,
+  Palette,
   Pencil,
   Pin,
   PinOff,
   Plus,
   Radio,
   RotateCcw,
+  RotateCw,
   Send,
+  SlidersHorizontal,
   Square,
   SwitchCamera,
   Undo2,
   UserPlus,
+  Volume2,
+  VolumeX,
   X,
   Youtube,
   ZoomIn,
@@ -39,8 +49,35 @@ import type {
 } from '../shared/types.ts';
 import { ballLabel, getPlayerName, getShortName } from '../shared/scoringEngine.ts';
 import { DEFAULT_THUMBNAILS } from '../shared/seedData.ts';
-import { DEFAULT_YOUTUBE_RTMP_URL, parseYouTubeUrl } from '../shared/youtube.ts';
-import { ballToneClass, BroadcastGraphicOverlay } from './BroadcastScorebug.tsx';
+import {
+  DEFAULT_FACEBOOK_RTMP_URL,
+  DEFAULT_YOUTUBE_RTMP_URL,
+  parseFacebookUrl,
+  parseYouTubeUrl,
+} from '../shared/youtube.ts';
+import { getScorecardTheme } from '../shared/scorecardThemes.ts';
+import { playBroadcastCue } from '../shared/broadcastAudio.ts';
+import { getCountryFlagDataUrl, resolveTeamCountry } from '../shared/countryFlags.ts';
+import {
+  ballToneClass,
+  BroadcastGraphicOverlay,
+  resolvePowerplayLabel,
+  resolveThemeId,
+} from './BroadcastScorebug.tsx';
+import { ScorecardThemePicker } from './ScorecardThemePicker.tsx';
+import { PremiumPlanModal } from './PremiumPlanModal.tsx';
+import {
+  loadBroadcastMedia,
+  resizeImageFileToDataUrl,
+  resolveEventImageUrl,
+  saveBroadcastMedia,
+  type BroadcastMediaAssets,
+  type MediaSlotKey,
+} from '../shared/broadcastMedia.ts';
+import {
+  AudioAndMediaStudio,
+  type AudioDeviceOption,
+} from './AudioAndMediaStudio.tsx';
 
 interface CameraBroadcastViewProps {
   match: Match;
@@ -60,6 +97,7 @@ interface CameraBroadcastViewProps {
     destinationLabel?: string;
     hasStreamKey?: boolean;
     youtubeUrl?: string;
+    facebookUrl?: string;
     rtmpStatus?: StreamSession['rtmpStatus'];
     rtmpError?: string;
     overlay?: Partial<StreamOverlaySettings>;
@@ -190,9 +228,18 @@ function drawScorebugOnCanvas(
   summary: InningsSummary,
   teamsById: Record<string, Team>,
   session: StreamSession,
-  graphic: BroadcastGraphicEvent | null
+  graphic: BroadcastGraphicEvent | null,
+  nowMs = 0,
+  scorePopScale = 1,
+  eventImg: HTMLImageElement | null = null,
+  battingFlagImg: HTMLImageElement | null = null,
+  bowlingFlagImg: HTMLImageElement | null = null
 ) {
   if (!session.overlay.showScorebug) return;
+
+  const theme = getScorecardTheme(resolveThemeId(session.overlay));
+  const size = session.overlay.scorecardSize ?? 'lg';
+  const scale = size === 'xl' ? 1.18 : size === 'lg' ? 1.07 : 0.96;
 
   const battingTeam = teamsById[summary.battingTeamId];
   const bowlingTeam = teamsById[summary.bowlingTeamId];
@@ -200,137 +247,440 @@ function drawScorebugOnCanvas(
   const striker = summary.batters.find((b) => b.playerId === inn?.strikerId);
   const nonStriker = summary.batters.find((b) => b.playerId === inn?.nonStrikerId);
   const bowler = summary.bowlers.find((b) => b.playerId === inn?.currentBowlerId);
+  const phase = resolvePowerplayLabel(match, summary, session.overlay.powerplayLabel);
+  const maxOvers = inn?.maxOvers ?? match.oversPerInnings;
+  const projected = summary.legalBalls > 0 ? Math.round(summary.runRate * maxOvers) : null;
 
-  const scrim = ctx.createLinearGradient(0, h - 180, 0, h);
+  const scrim = ctx.createLinearGradient(0, h - 250, 0, h);
   scrim.addColorStop(0, 'rgba(0,0,0,0)');
-  scrim.addColorStop(1, 'rgba(0,0,0,0.68)');
+  scrim.addColorStop(1, 'rgba(0,0,0,0.82)');
   ctx.fillStyle = scrim;
-  ctx.fillRect(0, h - 180, w, 180);
+  ctx.fillRect(0, h - 250, w, 250);
 
-  if (session.isLive) {
+  if (session.isLive || session.rtmpStatus === 'live') {
+    ctx.save();
     ctx.fillStyle = '#DC2626';
     ctx.beginPath();
-    ctx.roundRect(28, 24, 92, 34, 8);
+    ctx.roundRect(24, 22, 114, 40, 10);
+    ctx.fill();
+    const pulseAlpha = 0.55 + 0.45 * Math.sin(nowMs / 260);
+    ctx.fillStyle = `rgba(255,255,255,${pulseAlpha.toFixed(2)})`;
+    ctx.beginPath();
+    ctx.arc(44, 42, 6.5, 0, Math.PI * 2);
     ctx.fill();
     ctx.fillStyle = '#FFFFFF';
-    ctx.font = 'bold 16px "DM Sans", sans-serif';
-    ctx.fillText('LIVE', 56, 47);
-    ctx.beginPath();
-    ctx.arc(44, 41, 5, 0, Math.PI * 2);
-    ctx.fill();
+    ctx.font = '900 20px "DM Sans", sans-serif';
+    ctx.fillText('LIVE', 59, 49);
+    ctx.restore();
   }
 
-  const bx = 28;
-  const by = h - 118;
-  const bw = w - 56;
-  const bh = 90;
+  const bh = Math.round(118 * Math.min(1.12, scale));
+  const stripH = session.overlay.showTicker ? 36 : 0;
+  const bx = 20;
+  const bw = w - 40;
+  const by = h - bh - stripH - 14;
 
-  ctx.fillStyle = 'rgba(10, 13, 18, 0.92)';
-  ctx.strokeStyle = 'rgba(255,255,255,0.16)';
-  ctx.lineWidth = 1.5;
+  // Main Ultra-Crisp JioHotstar-style Horizontal Bar
+  const grad = ctx.createLinearGradient(bx, by, bx + bw, by);
+  grad.addColorStop(0, theme.bgPrimary);
+  grad.addColorStop(0.62, theme.bgSecondary);
+  grad.addColorStop(1, theme.bgPrimary);
+  ctx.save();
+  ctx.fillStyle = grad;
+  ctx.strokeStyle = theme.borderColor;
+  ctx.lineWidth = 3;
+  ctx.shadowColor = 'rgba(0,0,0,0.85)';
+  ctx.shadowBlur = 18;
   ctx.beginPath();
-  ctx.roundRect(bx, by, bw, bh, 14);
+  ctx.roundRect(bx, by, bw, bh + stripH, 16);
   ctx.fill();
+  ctx.shadowBlur = 0;
   ctx.stroke();
+  ctx.restore();
 
-  ctx.fillStyle = battingTeam?.accentColor ?? '#16A34A';
-  ctx.fillRect(bx + 1, by + 1, 8, bh - 2);
-
-  ctx.fillStyle = '#94A3B8';
-  ctx.font = '600 13px "DM Sans", sans-serif';
-  ctx.fillText(`${battingTeam?.shortName ?? 'BAT'} v ${bowlingTeam?.shortName ?? 'BWL'}`, bx + 26, by + 26);
-
-  ctx.fillStyle = '#FFFFFF';
-  ctx.font = 'bold 42px "Barlow Condensed", sans-serif';
-  ctx.fillText(`${summary.totalRuns}/${summary.wickets}`, bx + 26, by + 64);
-
-  ctx.fillStyle = '#CBD5E1';
-  ctx.font = '600 20px "JetBrains Mono", monospace';
-  ctx.fillText(summary.oversDisplay, bx + 150, by + 60);
-
-  ctx.strokeStyle = 'rgba(255,255,255,0.12)';
+  // Top accent ribbon with animated shimmer sweep
+  ctx.save();
   ctx.beginPath();
-  ctx.moveTo(bx + 260, by + 14);
-  ctx.lineTo(bx + 260, by + 74);
+  ctx.roundRect(bx, by, bw, 7, [16, 16, 0, 0]);
+  ctx.clip();
+  ctx.fillStyle = theme.accent;
+  ctx.fillRect(bx, by, bw, 7);
+  const shimmerPos = ((nowMs / 10) % (bw + 320)) - 160;
+  const shimGrad = ctx.createLinearGradient(bx + shimmerPos, by, bx + shimmerPos + 160, by);
+  shimGrad.addColorStop(0, 'rgba(255,255,255,0)');
+  shimGrad.addColorStop(0.5, 'rgba(255,255,255,0.85)');
+  shimGrad.addColorStop(1, 'rgba(255,255,255,0)');
+  ctx.fillStyle = shimGrad;
+  ctx.fillRect(bx + shimmerPos, by, 160, 7);
+  ctx.restore();
+
+  // Left team jersey bar
+  ctx.fillStyle = battingTeam?.accentColor ?? theme.accent;
+  ctx.fillRect(bx + 2, by + 7, 12, bh - 7);
+
+  // Subtle helper shadow for ultra-readable bold letters on bright camera grounds
+  const setTextShadow = () => {
+    ctx.shadowColor = 'rgba(0,0,0,0.94)';
+    ctx.shadowBlur = 5;
+    ctx.shadowOffsetX = 0;
+    ctx.shadowOffsetY = 2;
+  };
+  const clearTextShadow = () => {
+    ctx.shadowColor = 'transparent';
+    ctx.shadowBlur = 0;
+    ctx.shadowOffsetY = 0;
+  };
+
+  setTextShadow();
+
+  // Team Name + Country Flags + Phase badge
+  let nameCursorX = bx + 28;
+  if (battingFlagImg && battingFlagImg.complete && battingFlagImg.naturalWidth > 0) {
+    clearTextShadow();
+    try {
+      ctx.save();
+      ctx.beginPath();
+      ctx.roundRect(nameCursorX, by + 16, 30, 20, 3);
+      ctx.clip();
+      ctx.drawImage(battingFlagImg, nameCursorX, by + 16, 30, 20);
+      ctx.restore();
+      ctx.strokeStyle = 'rgba(255,255,255,0.45)';
+      ctx.lineWidth = 1;
+      ctx.strokeRect(nameCursorX, by + 16, 30, 20);
+      nameCursorX += 36;
+    } catch {
+      // ignore flag draw error
+    }
+    setTextShadow();
+  }
+  const batText = `${battingTeam?.shortName ?? 'BAT'}`;
+  ctx.fillStyle = theme.scoreText;
+  ctx.font = `900 ${Math.round(24 * scale)}px "Barlow Condensed", sans-serif`;
+  ctx.fillText(batText, nameCursorX, by + 34);
+  nameCursorX += ctx.measureText(batText).width + 10;
+
+  ctx.fillStyle = theme.metaText;
+  ctx.font = `800 16px "DM Sans", sans-serif`;
+  ctx.fillText('v', nameCursorX, by + 32);
+  nameCursorX += 15;
+
+  if (bowlingFlagImg && bowlingFlagImg.complete && bowlingFlagImg.naturalWidth > 0) {
+    clearTextShadow();
+    try {
+      ctx.save();
+      ctx.beginPath();
+      ctx.roundRect(nameCursorX, by + 19, 22, 15, 2);
+      ctx.clip();
+      ctx.drawImage(bowlingFlagImg, nameCursorX, by + 19, 22, 15);
+      ctx.restore();
+      ctx.strokeStyle = 'rgba(255,255,255,0.4)';
+      ctx.lineWidth = 0.9;
+      ctx.strokeRect(nameCursorX, by + 19, 22, 15);
+      nameCursorX += 26;
+    } catch {
+      // ignore flag draw error
+    }
+    setTextShadow();
+  }
+  const bwlText = `${bowlingTeam?.shortName ?? 'BWL'}`;
+  ctx.fillText(bwlText, nameCursorX, by + 32);
+  nameCursorX += ctx.measureText(bwlText).width + 12;
+
+  if (phase) {
+    clearTextShadow();
+    const phaseX = Math.max(bx + 178, nameCursorX);
+    ctx.fillStyle = theme.badgeBg;
+    ctx.beginPath();
+    ctx.roundRect(phaseX, by + 13, 66, 24, 6);
+    ctx.fill();
+    ctx.fillStyle = theme.badgeText;
+    ctx.font = '900 13px "DM Sans", sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText(phase, phaseX + 33, by + 30);
+    ctx.textAlign = 'left';
+    setTextShadow();
+  }
+
+  // GIANT Extra-Bold Score with Pop Animation + Overs
+  ctx.save();
+  const scoreX = bx + 26;
+  const scoreY = by + bh - 16;
+  if (scorePopScale !== 1) {
+    ctx.translate(scoreX + 75, scoreY - 22);
+    ctx.scale(scorePopScale, scorePopScale);
+    ctx.translate(-(scoreX + 75), -(scoreY - 22));
+  }
+  ctx.fillStyle = theme.scoreText;
+  ctx.font = `900 ${Math.round(66 * scale)}px "Barlow Condensed", sans-serif`;
+  ctx.fillText(`${summary.totalRuns}/${summary.wickets}`, scoreX, scoreY);
+  ctx.restore();
+
+  ctx.fillStyle = theme.accent;
+  ctx.font = `800 ${Math.round(27 * scale)}px "JetBrains Mono", monospace`;
+  ctx.fillText(`(${summary.oversDisplay})`, bx + 206, by + bh - 22);
+
+  clearTextShadow();
+  // Divider 1
+  ctx.strokeStyle = theme.borderColor;
+  ctx.lineWidth = 2.5;
+  ctx.beginPath();
+  ctx.moveTo(bx + 326, by + 16);
+  ctx.lineTo(bx + 326, by + bh - 14);
   ctx.stroke();
 
-  ctx.fillStyle = '#FFFFFF';
-  ctx.font = '600 17px "DM Sans", sans-serif';
-  ctx.fillText(striker ? `${getShortName(striker.name)}*` : '—', bx + 280, by + 36);
+  setTextShadow();
+  // Active Batters (Extra-Bold Big names & numbers)
+  ctx.fillStyle = theme.accent;
+  ctx.font = '900 22px "DM Sans", sans-serif';
+  ctx.fillText('▸', bx + 340, by + 46);
+  ctx.fillStyle = theme.scoreText;
+  ctx.font = `800 ${Math.round(23 * scale)}px "DM Sans", sans-serif`;
+  ctx.fillText(striker ? getShortName(striker.name) : '—', bx + 362, by + 46);
   ctx.textAlign = 'right';
-  ctx.font = 'bold 17px "JetBrains Mono", monospace';
-  ctx.fillText(striker ? `${striker.runs}(${striker.balls})` : '0(0)', bx + 540, by + 36);
+  ctx.font = `800 ${Math.round(23 * scale)}px "JetBrains Mono", monospace`;
+  ctx.fillText(striker ? `${striker.runs}(${striker.balls})` : '0(0)', bx + 640, by + 46);
 
   ctx.textAlign = 'left';
-  ctx.fillStyle = '#94A3B8';
-  ctx.font = '500 16px "DM Sans", sans-serif';
-  ctx.fillText(nonStriker ? getShortName(nonStriker.name) : '—', bx + 280, by + 62);
+  ctx.fillStyle = theme.metaText;
+  ctx.font = `700 ${Math.round(21 * scale)}px "DM Sans", sans-serif`;
+  ctx.fillText(nonStriker ? getShortName(nonStriker.name) : '—', bx + 362, by + bh - 22);
   ctx.textAlign = 'right';
-  ctx.font = '500 16px "JetBrains Mono", monospace';
-  ctx.fillText(nonStriker ? `${nonStriker.runs}(${nonStriker.balls})` : '0(0)', bx + 540, by + 62);
+  ctx.font = `700 ${Math.round(21 * scale)}px "JetBrains Mono", monospace`;
+  ctx.fillText(nonStriker ? `${nonStriker.runs}(${nonStriker.balls})` : '0(0)', bx + 640, by + bh - 22);
 
+  clearTextShadow();
+  // Divider 2
   ctx.textAlign = 'left';
   ctx.beginPath();
-  ctx.moveTo(bx + 566, by + 14);
-  ctx.lineTo(bx + 566, by + 74);
+  ctx.moveTo(bx + 658, by + 16);
+  ctx.lineTo(bx + 658, by + bh - 14);
   ctx.stroke();
 
-  ctx.fillStyle = '#FDE68A';
-  ctx.font = '600 17px "DM Sans", sans-serif';
-  ctx.fillText(bowler ? getShortName(bowler.name) : 'Bowler', bx + 586, by + 36);
-  ctx.fillStyle = '#FFFFFF';
-  ctx.font = 'bold 17px "JetBrains Mono", monospace';
+  setTextShadow();
+  // Current Bowler
+  ctx.fillStyle = theme.scoreText;
+  ctx.font = `800 ${Math.round(22 * scale)}px "DM Sans", sans-serif`;
+  ctx.fillText(bowler ? getShortName(bowler.name) : 'Bowler', bx + 676, by + 46);
+  ctx.fillStyle = theme.accent;
+  ctx.font = `800 ${Math.round(23 * scale)}px "JetBrains Mono", monospace`;
   ctx.fillText(
     bowler ? `${bowler.wickets}-${bowler.runs} (${bowler.oversDisplay})` : '0-0 (0.0)',
-    bx + 586,
-    by + 62
+    bx + 676,
+    by + bh - 22
   );
 
+  clearTextShadow();
+  // Divider 3
+  ctx.beginPath();
+  ctx.moveTo(bx + 892, by + 16);
+  ctx.lineTo(bx + 892, by + bh - 14);
+  ctx.stroke();
+
+  // This Over Balls (bigger, bolder, bordered)
   const recent = summary.currentOverBalls.slice(-6);
   recent.forEach((b, i) => {
-    const px = bx + 830 + i * 42;
-    const py = by + 26;
+    const px = bx + 908 + i * 54;
+    const py = by + Math.round((bh - 48) / 2);
     ctx.fillStyle = b.isWicket
       ? '#DC2626'
       : b.runsOffBat === 6
         ? '#F59E0B'
         : b.runsOffBat === 4
           ? '#16A34A'
-          : '#1E293B';
+          : b.extraType
+            ? '#334155'
+            : '#1E293B';
+    ctx.strokeStyle = b.runsOffBat === 6 ? '#FEF08A' : b.isWicket ? '#FCA5A5' : b.runsOffBat === 4 ? '#86EFAC' : 'rgba(255,255,255,0.35)';
+    ctx.lineWidth = 2;
     ctx.beginPath();
-    ctx.roundRect(px, py, 34, 34, 6);
+    ctx.roundRect(px, py, 46, 48, 10);
     ctx.fill();
+    ctx.stroke();
     ctx.fillStyle = b.runsOffBat === 6 ? '#0A0D12' : '#FFFFFF';
-    ctx.font = 'bold 13px "JetBrains Mono", monospace';
+    ctx.font = '900 19px "JetBrains Mono", monospace';
     ctx.textAlign = 'center';
-    ctx.fillText(ballLabel(b), px + 17, py + 22);
+    ctx.fillText(ballLabel(b), px + 23, py + 31);
   });
+  if (recent.length === 0) {
+    setTextShadow();
+    ctx.fillStyle = theme.metaText;
+    ctx.font = '800 18px "DM Sans", sans-serif';
+    ctx.fillText('NEW OVER', bx + 948, by + Math.round(bh / 2) + 7);
+    clearTextShadow();
+  }
   ctx.textAlign = 'left';
 
+  // Bottom Ribbon Strip
   if (session.overlay.showTicker) {
-    ctx.fillStyle = '#CBD5E1';
-    ctx.font = '600 13px "JetBrains Mono", monospace';
-    const info =
-      summary.target !== undefined
+    ctx.fillStyle = theme.stripBg;
+    ctx.beginPath();
+    ctx.roundRect(bx + 2, by + bh, bw - 4, stripH - 2, [0, 0, 14, 14]);
+    ctx.fill();
+    setTextShadow();
+    const dotAlpha = 0.5 + 0.5 * Math.sin(nowMs / 280);
+    ctx.fillStyle = `rgba(239,68,68,${dotAlpha.toFixed(2)})`;
+    ctx.beginPath();
+    ctx.arc(bx + 26, by + bh + 18, 5, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.fillStyle = summary.freeHitActive ? '#FBBF24' : theme.stripText;
+    ctx.font = '800 17px "JetBrains Mono", monospace';
+    const leftText = summary.freeHitActive
+      ? 'FREE HIT — NEXT DELIVERY'
+      : summary.target !== undefined
         ? `TARGET ${summary.target} · NEED ${summary.requiredRuns} OFF ${summary.remainingBalls} · RRR ${summary.requiredRunRate?.toFixed(2)}`
-        : `CRR ${summary.runRate.toFixed(2)} · P'SHIP ${summary.currentPartnership.runs} (${summary.currentPartnership.balls})`;
-    ctx.fillText(info, bx + 830, by + 79);
+        : `${match.title} · CRR ${summary.runRate.toFixed(2)}${projected !== null ? ` · PROJ ${projected}` : ''}`;
+    ctx.fillText(leftText, bx + 42, by + bh + 24);
+    if (session.overlay.showPartnershipBar) {
+      ctx.textAlign = 'right';
+      ctx.fillStyle = theme.stripText;
+      ctx.fillText(
+        `P'SHIP ${summary.currentPartnership.runs} (${summary.currentPartnership.balls})`,
+        bx + bw - 26,
+        by + bh + 24
+      );
+      ctx.textAlign = 'left';
+    }
+    clearTextShadow();
   }
 
+  // Explosive Big-Moment Celebration Banner / Bowler Intro Card baked into video stream!
   if (graphic) {
+    const isIntro = graphic.type === 'BOWLER_INTRO' || graphic.type === 'BATTER_INTRO';
+    const isSix = graphic.type === 'SIX';
+    const isFour = graphic.type === 'FOUR';
     const isWicket = graphic.accent === 'crimson';
     const isAmber = graphic.accent === 'amber';
+
+    if (isIntro) {
+      const cardW = eventImg ? 480 : 380;
+      const cardH = 128;
+      const cx = 36;
+      const cy = h - 290;
+      ctx.save();
+      ctx.fillStyle = isWicket ? '#DC2626' : isAmber ? '#F59E0B' : '#0284C7';
+      ctx.strokeStyle = 'rgba(255,255,255,0.75)';
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.roundRect(cx, cy, cardW, cardH, 20);
+      ctx.fill();
+      ctx.stroke();
+
+      let textX = cx + 22;
+      if (eventImg && eventImg.complete && eventImg.naturalWidth > 0) {
+        const imgSize = 100;
+        const ix = cx + 14;
+        const iy = cy + 14;
+        ctx.save();
+        ctx.beginPath();
+        ctx.roundRect(ix, iy, imgSize, imgSize, 14);
+        ctx.clip();
+        ctx.drawImage(eventImg, ix, iy, imgSize, imgSize);
+        ctx.restore();
+        ctx.strokeStyle = 'rgba(255,255,255,0.7)';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.roundRect(ix, iy, imgSize, imgSize, 14);
+        ctx.stroke();
+        textX = ix + imgSize + 18;
+      }
+
+      ctx.textAlign = 'left';
+      ctx.fillStyle = isAmber ? '#1C1917' : 'rgba(255,255,255,0.88)';
+      ctx.font = '800 18px "DM Sans", sans-serif';
+      ctx.fillText((graphic.subline ?? 'NOW BOWLING').toUpperCase(), textX, cy + 40);
+      ctx.fillStyle = isAmber ? '#0A0D12' : '#FFFFFF';
+      ctx.font = '900 42px "Barlow Condensed", sans-serif';
+      ctx.fillText(graphic.headline, textX, cy + 84);
+      if (graphic.meta) {
+        ctx.fillStyle = isAmber ? '#1C1917' : 'rgba(255,255,255,0.92)';
+        ctx.font = '700 18px "JetBrains Mono", monospace';
+        ctx.fillText(graphic.meta, textX, cy + 112);
+      }
+      ctx.restore();
+      return;
+    }
+
+    if (isSix || isFour || isWicket) {
+      ctx.save();
+      const glow = ctx.createRadialGradient(w / 2, h / 2 - 20, 30, w / 2, h / 2 - 20, 420);
+      glow.addColorStop(
+        0,
+        isWicket
+          ? 'rgba(220,38,38,0.48)'
+          : isFour
+            ? 'rgba(22,163,74,0.42)'
+            : 'rgba(245,158,11,0.52)'
+      );
+      glow.addColorStop(1, 'rgba(0,0,0,0)');
+      ctx.fillStyle = glow;
+      ctx.fillRect(0, 0, w, h);
+      ctx.restore();
+    }
+
+    const hasImg = Boolean(eventImg && eventImg.complete && eventImg.naturalWidth > 0);
+    const cw = hasImg ? 660 : isSix || isFour ? 520 : 500;
+    const ch = hasImg ? 224 : isSix || isFour ? 190 : 148;
+    const cx = w / 2 - cw / 2;
+    const cy = h / 2 - ch / 2 - 36;
+
     ctx.fillStyle = isWicket ? '#DC2626' : isAmber ? '#F59E0B' : '#16A34A';
+    ctx.strokeStyle = isWicket ? '#FCA5A5' : isAmber ? '#FEF08A' : '#86EFAC';
+    ctx.lineWidth = 4;
     ctx.beginPath();
-    ctx.roundRect(w / 2 - 220, h / 2 - 80, 440, 126, 20);
+    ctx.roundRect(cx, cy, cw, ch, 26);
     ctx.fill();
-    ctx.textAlign = 'center';
-    ctx.fillStyle = isAmber ? '#0A0D12' : '#FFFFFF';
-    ctx.font = 'bold 52px "Barlow Condensed", sans-serif';
-    ctx.fillText(graphic.headline, w / 2, h / 2 - 14);
-    if (graphic.subline) {
-      ctx.font = '600 18px "DM Sans", sans-serif';
-      ctx.fillText(graphic.subline, w / 2, h / 2 + 24);
+    ctx.stroke();
+
+    if (hasImg && eventImg) {
+      const imgSize = 184;
+      const ix = cx + 20;
+      const iy = cy + 20;
+      ctx.save();
+      ctx.beginPath();
+      ctx.roundRect(ix, iy, imgSize, imgSize, 18);
+      ctx.clip();
+      ctx.drawImage(eventImg, ix, iy, imgSize, imgSize);
+      ctx.restore();
+      ctx.strokeStyle = 'rgba(255,255,255,0.8)';
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.roundRect(ix, iy, imgSize, imgSize, 18);
+      ctx.stroke();
+
+      ctx.textAlign = 'left';
+      ctx.fillStyle = isAmber ? '#0A0D12' : '#FFFFFF';
+      const tx = ix + imgSize + 28;
+      ctx.font = '900 72px "Barlow Condensed", sans-serif';
+      ctx.fillText(graphic.headline, tx, cy + 98);
+      if (graphic.subline) {
+        ctx.font = '800 28px "DM Sans", sans-serif';
+        ctx.fillText(graphic.subline, tx, cy + 144);
+      }
+      if (graphic.meta) {
+        ctx.font = '700 20px "JetBrains Mono", monospace';
+        ctx.fillText(graphic.meta, tx, cy + 182);
+      }
+    } else {
+      ctx.textAlign = 'center';
+      ctx.fillStyle = isAmber ? '#0A0D12' : '#FFFFFF';
+      if (isSix || isFour) {
+        ctx.font = 'bold 92px "Barlow Condensed", sans-serif';
+        ctx.fillText(isSix ? '6' : '4', w / 2, cy + 82);
+        ctx.font = 'bold 46px "Barlow Condensed", sans-serif';
+        ctx.fillText(graphic.headline, w / 2, cy + 128);
+        if (graphic.subline) {
+          ctx.font = 'bold 20px "DM Sans", sans-serif';
+          ctx.fillText(graphic.subline, w / 2, cy + 162);
+        }
+      } else {
+        ctx.font = 'bold 62px "Barlow Condensed", sans-serif';
+        ctx.fillText(graphic.headline, w / 2, cy + 72);
+        if (graphic.subline) {
+          ctx.font = 'bold 22px "DM Sans", sans-serif';
+          ctx.fillText(graphic.subline, w / 2, cy + 112);
+        }
+      }
     }
     ctx.textAlign = 'left';
   }
@@ -366,6 +716,20 @@ export const CameraBroadcastView: React.FC<CameraBroadcastViewProps> = ({
   const recorderRef = useRef<MediaRecorder | null>(null);
   const recordedChunksRef = useRef<Blob[]>([]);
   const audioCtxRef = useRef<AudioContext | null>(null);
+  const mixerDestRef = useRef<MediaStreamAudioDestinationNode | null>(null);
+  const micSourceRef = useRef<MediaStreamAudioSourceNode | null>(null);
+  const micGainNodeRef = useRef<GainNode | null>(null);
+  const micAnalyserRef = useRef<AnalyserNode | null>(null);
+  const bgAudioElRef = useRef<HTMLAudioElement | null>(null);
+  const bgSourceRef = useRef<MediaElementAudioSourceNode | null>(null);
+  const bgGainNodeRef = useRef<GainNode | null>(null);
+  const bgObjectUrlRef = useRef<string | null>(null);
+  const crowdSourceRef = useRef<AudioBufferSourceNode | null>(null);
+  const crowdGainNodeRef = useRef<GainNode | null>(null);
+  const eventImgCacheRef = useRef<Map<string, HTMLImageElement>>(new Map());
+  const flagImgCacheRef = useRef<Map<string, HTMLImageElement>>(new Map());
+  const cameraActiveRef = useRef(false);
+  const lastBowlerIntroIdRef = useRef<string | null>(null);
   const audioRafRef = useRef<number | null>(null);
   const rafRef = useRef<number | null>(null);
   const rtmpWsRef = useRef<WebSocket | null>(null);
@@ -374,21 +738,68 @@ export const CameraBroadcastView: React.FC<CameraBroadcastViewProps> = ({
   // Camera & Recording state
   const [cameraActive, setCameraActive] = useState(false);
   const [cameraPinned, setCameraPinned] = useState(true);
+  const [isFullscreen, setIsFullscreen] = useState(false);
+  const [isPortrait, setIsPortrait] = useState(() => window.innerHeight > window.innerWidth);
+  const [rotateAngle, setRotateAngle] = useState<90 | 270>(90);
+  const [fsDrawerOpen, setFsDrawerOpen] = useState(false);
+  const [fsTab, setFsTab] = useState<'score' | 'colors' | 'camera' | 'audio' | 'moments' | 'youtube'>('score');
+  const [ytFitMode, setYtFitMode] = useState<'fit' | 'fill'>('fit');
+  const [isPremium, setIsPremium] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem('breaking24_premium_v1') === 'true';
+    } catch {
+      return false;
+    }
+  });
+  const [showPremiumModal, setShowPremiumModal] = useState(false);
+  const [soundEnabled, setSoundEnabled] = useState(true);
   const [facingMode, setFacingMode] = useState<'environment' | 'user'>('environment');
   const [micMuted, setMicMuted] = useState(false);
   const [micLevel, setMicLevel] = useState(0);
+  const [micDevices, setMicDevices] = useState<AudioDeviceOption[]>([]);
+  const [selectedMicId, setSelectedMicId] = useState('');
+  const [micGain, setMicGain] = useState(1);
+  // Background audio & stadium crowd state
+  const [bgTrackName, setBgTrackName] = useState<string | null>(null);
+  const [bgPlaying, setBgPlaying] = useState(false);
+  const [bgLoop, setBgLoop] = useState(true);
+  const [bgVolume, setBgVolume] = useState(0.45);
+  const [crowdEnabled, setCrowdEnabled] = useState(false);
+  const [crowdVolume, setCrowdVolume] = useState(0.22);
+  // Custom event & bowler images
+  const [mediaAssets, setMediaAssets] = useState<BroadcastMediaAssets>(loadBroadcastMedia);
+  const [mediaError, setMediaError] = useState<string | null>(null);
   const [cameraError, setCameraError] = useState<string | null>(null);
+  const [cameraStarting, setCameraStarting] = useState(false);
   const [isRecording, setIsRecording] = useState(false);
   const [recordSeconds, setRecordSeconds] = useState(0);
   const [replayUrl, setReplayUrl] = useState<string | null>(null);
   const [slowMo, setSlowMo] = useState(false);
   const [lastClipUrl, setLastClipUrl] = useState<string | null>(null);
+  const viewportContainerRef = useRef<HTMLDivElement | null>(null);
+  const lastCueGraphicIdRef = useRef<string | null>(null);
+  const scorePopRef = useRef<{ key: string; startMs: number }>({ key: '', startMs: 0 });
 
-  // YouTube Live RTMP relay state (stream key kept strictly in parent React memory)
+  const setPremiumPlan = useCallback((next: boolean) => {
+    setIsPremium(next);
+    try {
+      window.localStorage.setItem('breaking24_premium_v1', String(next));
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
+
+  // YouTube & Facebook Live RTMP relay state (stream key kept strictly in parent React memory)
   const [showYoutubePanel, setShowYoutubePanel] = useState(false);
+  const [relayServerUrl, setRelayServerUrl] = useState('');
   const [ytInput, setYtInput] = useState(streamSession.youtubeUrl ?? '');
+  const [fbInput, setFbInput] = useState(streamSession.facebookUrl ?? '');
   const [ytStatus, setYtStatus] = useState<'idle' | 'connecting' | 'live' | 'error'>('idle');
   const [ytMessage, setYtMessage] = useState<string | null>(null);
+  const isFacebookMode =
+    streamSession.platform === 'facebook' ||
+    rtmpUrl.toLowerCase().includes('facebook.com');
+  const livePlatformName = isFacebookMode ? 'Facebook Live' : 'YouTube Live';
 
   // Camera Zoom state (hardware optical zoom + seamless digital center-crop zoom)
   const [zoom, setZoom] = useState(1);
@@ -467,8 +878,50 @@ export const CameraBroadcastView: React.FC<CameraBroadcastViewProps> = ({
     [battingTeam, dismissedIds, inn]
   );
 
-  const stateRef = useRef({ match, summary, teamsById, streamSession, activeGraphic });
-  stateRef.current = { match, summary, teamsById, streamSession, activeGraphic };
+  const activeEventImageUrl = useMemo(
+    () => resolveEventImageUrl(mediaAssets, activeGraphic, currentBowler?.playerId),
+    [mediaAssets, activeGraphic, currentBowler?.playerId]
+  );
+
+  // Keep canvas image cache in sync with uploaded media assets
+  useEffect(() => {
+    const urls = [
+      mediaAssets.sixImage,
+      mediaAssets.fourImage,
+      mediaAssets.catchOutImage,
+      mediaAssets.lbwImage,
+      mediaAssets.wicketImage,
+      mediaAssets.bowlerIntroImage,
+      ...Object.values(mediaAssets.bowlerPhotos ?? {}),
+    ].filter((u): u is string => Boolean(u));
+    urls.forEach((url) => {
+      if (!eventImgCacheRef.current.has(url)) {
+        const im = new Image();
+        im.src = url;
+        eventImgCacheRef.current.set(url, im);
+      }
+    });
+  }, [mediaAssets]);
+
+  const stateRef = useRef({
+    match,
+    summary,
+    teamsById,
+    streamSession,
+    activeGraphic,
+    isPremium,
+    activeEventImageUrl,
+  });
+  stateRef.current = {
+    match,
+    summary,
+    teamsById,
+    streamSession,
+    activeGraphic,
+    isPremium,
+    activeEventImageUrl,
+  };
+  cameraActiveRef.current = cameraActive;
 
   useEffect(() => {
     const img = new Image();
@@ -483,10 +936,157 @@ export const CameraBroadcastView: React.FC<CameraBroadcastViewProps> = ({
     };
   }, []);
 
+  // Ensure shared Web Audio mixer context exists (mixes Mic + Background Audio + Crowd into live stream & recording)
+  const ensureAudioMixer = useCallback(() => {
+    try {
+      const AudioCtx =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+      if (!AudioCtx) return null;
+      if (!audioCtxRef.current || audioCtxRef.current.state === 'closed') {
+        const ctx = new AudioCtx();
+        audioCtxRef.current = ctx;
+        mixerDestRef.current = ctx.createMediaStreamDestination();
+      }
+      if (audioCtxRef.current.state === 'suspended') {
+        void audioCtxRef.current.resume().catch(() => {});
+      }
+      return audioCtxRef.current;
+    } catch {
+      return null;
+    }
+  }, []);
+
+  const connectMicToMixer = useCallback(
+    (media: MediaStream) => {
+      if (audioRafRef.current !== null) {
+        cancelAnimationFrame(audioRafRef.current);
+        audioRafRef.current = null;
+      }
+      try {
+        micSourceRef.current?.disconnect();
+        micGainNodeRef.current?.disconnect();
+        micAnalyserRef.current?.disconnect();
+      } catch {
+        // ignore
+      }
+      micSourceRef.current = null;
+      micGainNodeRef.current = null;
+      micAnalyserRef.current = null;
+
+      const audioTrack = media.getAudioTracks()[0];
+      if (!audioTrack) {
+        setMicLevel(0);
+        return;
+      }
+      const ctx = ensureAudioMixer();
+      if (!ctx) return;
+      try {
+        const micOnly = new MediaStream([audioTrack]);
+        const src = ctx.createMediaStreamSource(micOnly);
+        const gainNode = ctx.createGain();
+        gainNode.gain.value = micMuted ? 0 : micGain;
+        const analyser = ctx.createAnalyser();
+        analyser.fftSize = 128;
+
+        src.connect(gainNode);
+        gainNode.connect(analyser);
+        if (mixerDestRef.current) {
+          gainNode.connect(mixerDestRef.current);
+        }
+
+        micSourceRef.current = src;
+        micGainNodeRef.current = gainNode;
+        micAnalyserRef.current = analyser;
+
+        const data = new Uint8Array(analyser.frequencyBinCount);
+        const tick = () => {
+          if (!micAnalyserRef.current) return;
+          micAnalyserRef.current.getByteFrequencyData(data);
+          const avg = data.reduce((a, b) => a + b, 0) / data.length;
+          setMicLevel(Math.min(100, Math.round((avg / 140) * 100)));
+          audioRafRef.current = requestAnimationFrame(tick);
+        };
+        tick();
+      } catch {
+        // ignore WebAudio metering failure on restricted webviews
+      }
+    },
+    [ensureAudioMixer, micGain, micMuted]
+  );
+
+  // Sync mic gain slider live
+  useEffect(() => {
+    if (micGainNodeRef.current) {
+      micGainNodeRef.current.gain.value = micMuted ? 0 : micGain;
+    }
+  }, [micGain, micMuted]);
+
+  // Sync background audio gain/loop live
+  useEffect(() => {
+    if (bgGainNodeRef.current) {
+      bgGainNodeRef.current.gain.value = bgVolume;
+    }
+    if (bgAudioElRef.current) {
+      bgAudioElRef.current.loop = bgLoop;
+      bgAudioElRef.current.volume = bgGainNodeRef.current ? 1 : bgVolume;
+    }
+  }, [bgVolume, bgLoop]);
+
+  // Sync crowd gain live
+  useEffect(() => {
+    if (crowdGainNodeRef.current) {
+      crowdGainNodeRef.current.gain.value = crowdEnabled ? crowdVolume : 0;
+    }
+  }, [crowdEnabled, crowdVolume]);
+
+  const refreshMicDevices = useCallback(async (askPermission = false) => {
+    if (!navigator.mediaDevices?.enumerateDevices) return;
+    if (askPermission && navigator.mediaDevices.getUserMedia) {
+      try {
+        const tmp = await navigator.mediaDevices.getUserMedia({ audio: true });
+        tmp.getTracks().forEach((t) => t.stop());
+      } catch {
+        // continue enumerating even if rejected
+      }
+    }
+    try {
+      const devices = await navigator.mediaDevices.enumerateDevices();
+      const inputs = devices
+        .filter((d) => d.kind === 'audioinput')
+        .map((d, i) => ({
+          deviceId: d.deviceId,
+          label: d.label || `Microphone ${i + 1}`,
+        }));
+      setMicDevices(inputs);
+    } catch {
+      // ignore enumeration errors
+    }
+  }, []);
+
+  useEffect(() => {
+    void refreshMicDevices(false);
+    const md = navigator.mediaDevices;
+    if (!md?.addEventListener) return;
+    const onChange = () => void refreshMicDevices(false);
+    md.addEventListener('devicechange', onChange);
+    return () => md.removeEventListener('devicechange', onChange);
+  }, [refreshMicDevices]);
+
   const stopCamera = useCallback(() => {
     if (audioRafRef.current !== null) {
       cancelAnimationFrame(audioRafRef.current);
       audioRafRef.current = null;
+    }
+    if (micSourceRef.current) {
+      try {
+        micSourceRef.current.disconnect();
+      } catch {
+        // ignore
+      }
+      micSourceRef.current = null;
+      micGainNodeRef.current = null;
+      micAnalyserRef.current = null;
     }
     if (streamRef.current) {
       streamRef.current.getTracks().forEach((t) => t.stop());
@@ -494,10 +1094,6 @@ export const CameraBroadcastView: React.FC<CameraBroadcastViewProps> = ({
     }
     if (videoRef.current) {
       videoRef.current.srcObject = null;
-    }
-    if (audioCtxRef.current) {
-      audioCtxRef.current.close().catch(() => {});
-      audioCtxRef.current = null;
     }
     setCameraActive(false);
     setMicLevel(0);
@@ -507,6 +1103,20 @@ export const CameraBroadcastView: React.FC<CameraBroadcastViewProps> = ({
     setZoom(1);
     zoomRef.current = 1;
     digitalZoomRef.current = 1;
+  }, []);
+
+  // Cleanup background audio + crowd + audioCtx on unmount
+  useEffect(() => {
+    return () => {
+      try {
+        bgAudioElRef.current?.pause();
+        if (bgObjectUrlRef.current) URL.revokeObjectURL(bgObjectUrlRef.current);
+        crowdSourceRef.current?.stop();
+        audioCtxRef.current?.close().catch(() => {});
+      } catch {
+        // ignore
+      }
+    };
   }, []);
 
   const applyZoom = useCallback(async (rawZoom: number) => {
@@ -536,85 +1146,444 @@ export const CameraBroadcastView: React.FC<CameraBroadcastViewProps> = ({
   }, []);
 
   const startCamera = useCallback(
-    async (mode: 'environment' | 'user' = facingMode) => {
+    async (mode: 'environment' | 'user' = facingMode, micDeviceId: string = selectedMicId) => {
       setCameraError(null);
+      setCameraStarting(true);
+
+      // Inside Android APK, proactively ask runtime camera/mic permissions
+      const androidBridge = (window as unknown as {
+        AndroidScreen?: { requestCameraPermission?: () => void };
+      }).AndroidScreen;
+      androidBridge?.requestCameraPermission?.();
+
       if (!navigator.mediaDevices?.getUserMedia) {
+        setCameraStarting(false);
         setCameraError(
           label(
-            'Camera not available here. Using broadcast preview canvas.',
-            'यहाँ कैमरा उपलब्ध नहीं है। ब्रॉडकास्ट प्रीव्यू कैनवास चल रहा है।',
+            'Camera blocked here (open HTTPS link in Chrome or allow Camera in App Settings).',
+            'यहाँ कैमरा ब्लॉक है (HTTPS लिंक Chrome में खोलें या App Settings में Camera अनुमति दें)।',
             lang
           )
         );
         return;
       }
+
       stopCamera();
-      try {
-        const media = await navigator.mediaDevices.getUserMedia({
+
+      const preferredAudio: MediaTrackConstraints = micDeviceId
+        ? { deviceId: { ideal: micDeviceId }, echoCancellation: true, noiseSuppression: true }
+        : { echoCancellation: true, noiseSuppression: true };
+
+      // 5-tier fallback so camera ALWAYS opens even if mic/HD/facingMode is unsupported
+      const attempts: MediaStreamConstraints[] = [
+        {
           video: {
             facingMode: { ideal: mode },
             width: { ideal: 1280 },
             height: { ideal: 720 },
           },
-          audio: {
-            echoCancellation: true,
-            noiseSuppression: true,
-          },
-        });
-        streamRef.current = media;
-        if (videoRef.current) {
-          videoRef.current.srcObject = media;
-          await videoRef.current.play().catch(() => {});
-        }
-        setCameraActive(true);
+          audio: preferredAudio,
+        },
+        {
+          video: { facingMode: { ideal: mode } },
+          audio: true,
+        },
+        {
+          video: { facingMode: { ideal: mode } },
+          audio: false,
+        },
+        {
+          video: true,
+          audio: false,
+        },
+      ];
 
-        // Detect hardware optical/sensor zoom capability when available (e.g., Android Chrome / Capacitor WebView)
-        const videoTrack = media.getVideoTracks()[0];
-        if (videoTrack && typeof videoTrack.getCapabilities === 'function') {
-          try {
-            const caps = videoTrack.getCapabilities() as MediaTrackCapabilities & {
-              zoom?: { min?: number; max?: number; step?: number };
-            };
-            if (caps.zoom && typeof caps.zoom.max === 'number' && caps.zoom.max > 1) {
-              const range = {
-                min: typeof caps.zoom.min === 'number' ? caps.zoom.min : 1,
-                max: caps.zoom.max,
-                step: typeof caps.zoom.step === 'number' ? caps.zoom.step : 0.1,
-              };
-              hwZoomRangeRef.current = range;
-              setHwZoomRange(range);
-              setMaxZoom(Math.max(5, Math.round(range.max * 10) / 10));
-            }
-          } catch {
-            // Ignore capability inspection errors on unsupported devices.
+      // 5th tier: enumerate explicit camera deviceIds (fixes tablets, WebViews & USB cams)
+      try {
+        const list = await navigator.mediaDevices.enumerateDevices?.();
+        const cams = list?.filter((d) => d.kind === 'videoinput') ?? [];
+        if (cams.length > 0) {
+          const picked =
+            mode === 'user'
+              ? cams.find((c) => /front|user|selfie/i.test(c.label)) ?? cams[0]
+              : cams.find((c) => /back|rear|environment/i.test(c.label)) ?? cams[cams.length - 1];
+          if (picked?.deviceId) {
+            attempts.push({
+              video: { deviceId: { exact: picked.deviceId } },
+              audio: false,
+            });
           }
         }
+      } catch {
+        // ignore
+      }
 
-        const audioTrack = media.getAudioTracks()[0];
-        if (audioTrack) {
-          const ctx = new AudioContext();
-          audioCtxRef.current = ctx;
-          const src = ctx.createMediaStreamSource(media);
-          const analyser = ctx.createAnalyser();
-          analyser.fftSize = 128;
-          src.connect(analyser);
-          const data = new Uint8Array(analyser.frequencyBinCount);
-          const tick = () => {
-            if (!audioCtxRef.current) return;
-            analyser.getByteFrequencyData(data);
-            const avg = data.reduce((a, b) => a + b, 0) / data.length;
-            setMicLevel(Math.min(100, Math.round((avg / 140) * 100)));
-            audioRafRef.current = requestAnimationFrame(tick);
-          };
-          tick();
+      let media: MediaStream | null = null;
+      let lastErr: unknown = null;
+      for (const constraints of attempts) {
+        try {
+          media = await navigator.mediaDevices.getUserMedia(constraints);
+          break;
+        } catch (err) {
+          lastErr = err;
         }
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : 'Permission denied';
-        setCameraError(`Camera error (${msg}). Allow camera permission in settings.`);
+      }
+
+      if (!media) {
+        setCameraStarting(false);
+        const errName = lastErr instanceof Error ? lastErr.name : '';
+        const errMsg = lastErr instanceof Error ? lastErr.message : 'Permission denied';
+        if (errName === 'NotAllowedError' || errName === 'PermissionDeniedError') {
+          setCameraError(
+            label(
+              'Camera permission denied. Allow Camera & Mic in browser/app Settings and tap Retry.',
+              'कैमरा की अनुमति बंद है। ब्राउज़र या ऐप सेटिंग में Camera Allow करें और Retry दबाएं।',
+              lang
+            )
+          );
+        } else if (errName === 'NotFoundError' || errName === 'DevicesNotFoundError') {
+          setCameraError(
+            label(
+              'No camera detected on this device. Open on mobile phone or connect a camera.',
+              'इस डिवाइस में कैमरा नहीं मिला। मोबाइल फोन पर खोलें या कैमरा कनेक्ट करें।',
+              lang
+            )
+          );
+        } else if (errName === 'NotReadableError' || errName === 'TrackStartError') {
+          setCameraError(
+            label(
+              'Camera is already in use by another app. Close other camera apps and tap Retry.',
+              'कैमरा किसी दूसरे ऐप में चल रहा है। उसे बंद करके Retry दबाएं।',
+              lang
+            )
+          );
+        } else {
+          setCameraError(
+            label(
+              `Camera could not start (${errMsg}). Tap Retry or open in Chrome/App.`,
+              `कैमरा शुरू नहीं हुआ (${errMsg})। Retry दबाएं या Chrome / APK में खोलें।`,
+              lang
+            )
+          );
+        }
+        return;
+      }
+
+      streamRef.current = media;
+      if (videoRef.current) {
+        videoRef.current.srcObject = media;
+        videoRef.current.muted = true;
+        await videoRef.current.play().catch(() => {});
+      }
+      setCameraActive(true);
+      setCameraStarting(false);
+
+      // Refresh mic device labels now that permission is granted
+      void refreshMicDevices(false);
+
+      // Detect hardware optical/sensor zoom capability when available
+      const videoTrack = media.getVideoTracks()[0];
+      if (videoTrack && typeof videoTrack.getCapabilities === 'function') {
+        try {
+          const caps = videoTrack.getCapabilities() as MediaTrackCapabilities & {
+            zoom?: { min?: number; max?: number; step?: number };
+          };
+          if (caps.zoom && typeof caps.zoom.max === 'number' && caps.zoom.max > 1) {
+            const range = {
+              min: typeof caps.zoom.min === 'number' ? caps.zoom.min : 1,
+              max: caps.zoom.max,
+              step: typeof caps.zoom.step === 'number' ? caps.zoom.step : 0.1,
+            };
+            hwZoomRangeRef.current = range;
+            setHwZoomRange(range);
+            setMaxZoom(Math.max(5, Math.round(range.max * 10) / 10));
+          }
+        } catch {
+          // Ignore capability inspection errors on unsupported devices.
+        }
+      }
+
+      // Connect microphone into the live audio mixer
+      connectMicToMixer(media);
+    },
+    [facingMode, selectedMicId, stopCamera, lang, refreshMicDevices, connectMicToMixer]
+  );
+
+  // Hot-swap external mic (Bluetooth / Collar / USB) without restarting camera video
+  const handleSelectMic = useCallback(
+    async (deviceId: string) => {
+      setSelectedMicId(deviceId);
+      if (!navigator.mediaDevices?.getUserMedia) return;
+      try {
+        const audioMedia = await navigator.mediaDevices.getUserMedia({
+          audio: deviceId
+            ? { deviceId: { ideal: deviceId }, echoCancellation: true, noiseSuppression: true }
+            : true,
+          video: false,
+        });
+        const newTrack = audioMedia.getAudioTracks()[0];
+        if (!newTrack) return;
+        newTrack.enabled = !micMuted;
+        if (streamRef.current) {
+          streamRef.current.getAudioTracks().forEach((old) => {
+            old.stop();
+            streamRef.current?.removeTrack(old);
+          });
+          streamRef.current.addTrack(newTrack);
+          connectMicToMixer(streamRef.current);
+        } else {
+          connectMicToMixer(audioMedia);
+        }
+        void refreshMicDevices(false);
+      } catch {
+        setCameraError(
+          label(
+            'Selected microphone could not be opened. Check permission or cable/Bluetooth.',
+            'चुना हुआ माइक चालू नहीं हुआ। केबल/ब्लूटूथ या माइक अनुमति जांचें।',
+            lang
+          )
+        );
       }
     },
-    [facingMode, stopCamera, lang]
+    [micMuted, connectMicToMixer, refreshMicDevices, lang]
   );
+
+  // Background audio file upload / play / pause / loop / clear (mixes straight into live stream!)
+  const handleUploadBgAudio = useCallback(
+    (file: File) => {
+      if (bgObjectUrlRef.current) {
+        URL.revokeObjectURL(bgObjectUrlRef.current);
+        bgObjectUrlRef.current = null;
+      }
+      const url = URL.createObjectURL(file);
+      bgObjectUrlRef.current = url;
+      setBgTrackName(file.name);
+
+      let el = bgAudioElRef.current;
+      if (!el) {
+        el = new Audio();
+        el.crossOrigin = 'anonymous';
+        bgAudioElRef.current = el;
+      }
+      el.src = url;
+      el.loop = bgLoop;
+
+      const ctx = ensureAudioMixer();
+      if (ctx) {
+        try {
+          if (!bgSourceRef.current) {
+            bgSourceRef.current = ctx.createMediaElementSource(el);
+            bgGainNodeRef.current = ctx.createGain();
+            bgSourceRef.current.connect(bgGainNodeRef.current);
+            // Send background audio to BOTH local speakers (so broadcaster hears it) AND stream mixer!
+            bgGainNodeRef.current.connect(ctx.destination);
+            if (mixerDestRef.current) {
+              bgGainNodeRef.current.connect(mixerDestRef.current);
+            }
+          }
+          if (bgGainNodeRef.current) bgGainNodeRef.current.gain.value = bgVolume;
+          el.volume = 1;
+        } catch {
+          el.volume = bgVolume;
+        }
+      } else {
+        el.volume = bgVolume;
+      }
+
+      el.play()
+        .then(() => setBgPlaying(true))
+        .catch(() => setBgPlaying(false));
+    },
+    [bgLoop, bgVolume, ensureAudioMixer]
+  );
+
+  const handleToggleBgPlay = useCallback(() => {
+    const el = bgAudioElRef.current;
+    if (!el) return;
+    ensureAudioMixer();
+    if (el.paused) {
+      el.play()
+        .then(() => setBgPlaying(true))
+        .catch(() => {});
+    } else {
+      el.pause();
+      setBgPlaying(false);
+    }
+  }, [ensureAudioMixer]);
+
+  const handleClearBgAudio = useCallback(() => {
+    const el = bgAudioElRef.current;
+    if (el) {
+      el.pause();
+      el.removeAttribute('src');
+      el.load();
+    }
+    if (bgObjectUrlRef.current) {
+      URL.revokeObjectURL(bgObjectUrlRef.current);
+      bgObjectUrlRef.current = null;
+    }
+    setBgTrackName(null);
+    setBgPlaying(false);
+  }, []);
+
+  // Built-in Stadium Crowd Ambience (pink-ish filtered noise via Web Audio, zero external file!)
+  const handleToggleCrowd = useCallback(() => {
+    if (crowdEnabled) {
+      setCrowdEnabled(false);
+      if (crowdGainNodeRef.current) crowdGainNodeRef.current.gain.value = 0;
+      return;
+    }
+    const ctx = ensureAudioMixer();
+    if (!ctx) return;
+    if (!crowdSourceRef.current) {
+      try {
+        const bufferSize = ctx.sampleRate * 3;
+        const buffer = ctx.createBuffer(1, bufferSize, ctx.sampleRate);
+        const data = buffer.getChannelData(0);
+        let b0 = 0;
+        let b1 = 0;
+        let b2 = 0;
+        for (let i = 0; i < bufferSize; i++) {
+          const white = Math.random() * 2 - 1;
+          b0 = 0.997 * b0 + white * 0.029;
+          b1 = 0.985 * b1 + white * 0.032;
+          b2 = 0.95 * b2 + white * 0.048;
+          data[i] = (b0 + b1 + b2 + white * 0.015) * 0.55;
+        }
+        const src = ctx.createBufferSource();
+        src.buffer = buffer;
+        src.loop = true;
+        const filter = ctx.createBiquadFilter();
+        filter.type = 'lowpass';
+        filter.frequency.value = 880;
+        const gain = ctx.createGain();
+        gain.gain.value = crowdVolume;
+        src.connect(filter);
+        filter.connect(gain);
+        gain.connect(ctx.destination);
+        if (mixerDestRef.current) gain.connect(mixerDestRef.current);
+        src.start();
+        crowdSourceRef.current = src;
+        crowdGainNodeRef.current = gain;
+      } catch {
+        return;
+      }
+    } else if (crowdGainNodeRef.current) {
+      crowdGainNodeRef.current.gain.value = crowdVolume;
+    }
+    setCrowdEnabled(true);
+  }, [crowdEnabled, crowdVolume, ensureAudioMixer]);
+
+  // Custom event & bowler image handlers
+  const updateMediaAssets = useCallback((next: BroadcastMediaAssets) => {
+    setMediaAssets(next);
+    const saved = saveBroadcastMedia(next);
+    if (!saved) {
+      setMediaError('Storage full! Remove an old image or pick a smaller photo.');
+    } else {
+      setMediaError(null);
+    }
+  }, []);
+
+  const handleUploadMediaSlot = useCallback(
+    async (slot: MediaSlotKey, file: File) => {
+      try {
+        const dataUrl = await resizeImageFileToDataUrl(file, 520, 0.8);
+        updateMediaAssets({ ...mediaAssets, [slot]: dataUrl });
+      } catch {
+        setMediaError('Could not process image. Try a JPG or PNG photo.');
+      }
+    },
+    [mediaAssets, updateMediaAssets]
+  );
+
+  const handleRemoveMediaSlot = useCallback(
+    (slot: MediaSlotKey) => {
+      const next = { ...mediaAssets };
+      delete next[slot];
+      updateMediaAssets(next);
+    },
+    [mediaAssets, updateMediaAssets]
+  );
+
+  const handleUploadBowlerPhoto = useCallback(
+    async (bowlerId: string, file: File) => {
+      try {
+        const dataUrl = await resizeImageFileToDataUrl(file, 420, 0.82);
+        updateMediaAssets({
+          ...mediaAssets,
+          bowlerPhotos: { ...(mediaAssets.bowlerPhotos ?? {}), [bowlerId]: dataUrl },
+        });
+      } catch {
+        setMediaError('Could not process bowler photo. Try a JPG or PNG.');
+      }
+    },
+    [mediaAssets, updateMediaAssets]
+  );
+
+  const handleRemoveBowlerPhoto = useCallback(
+    (bowlerId: string) => {
+      const photos = { ...(mediaAssets.bowlerPhotos ?? {}) };
+      delete photos[bowlerId];
+      updateMediaAssets({ ...mediaAssets, bowlerPhotos: photos });
+    },
+    [mediaAssets, updateMediaAssets]
+  );
+
+  const triggerBowlerIntroCard = useCallback(() => {
+    if (!currentBowler) return;
+    void onTriggerGraphic({
+      type: 'BOWLER_INTRO',
+      headline: currentBowler.name,
+      subline: 'NOW BOWLING',
+      meta: `${currentBowler.wickets}-${currentBowler.runs} · ${currentBowler.oversDisplay} ov`,
+      accent: 'slate',
+    });
+  }, [currentBowler, onTriggerGraphic]);
+
+  const handlePreviewSlot = useCallback(
+    (slot: MediaSlotKey) => {
+      if (slot === 'sixImage') {
+        void onTriggerGraphic({ type: 'SIX', headline: 'SIX!', subline: 'MASSIVE HIT', accent: 'amber' });
+      } else if (slot === 'fourImage') {
+        void onTriggerGraphic({ type: 'FOUR', headline: 'FOUR!', subline: 'BOUNDARY', accent: 'pitch' });
+      } else if (slot === 'catchOutImage') {
+        void onTriggerGraphic({ type: 'WICKET', headline: 'CATCH OUT!', subline: 'CAUGHT!', accent: 'crimson' });
+      } else if (slot === 'lbwImage') {
+        void onTriggerGraphic({ type: 'WICKET', headline: 'LBW OUT!', subline: 'LEG BEFORE WICKET', accent: 'crimson' });
+      } else if (slot === 'wicketImage') {
+        void onTriggerGraphic({ type: 'WICKET', headline: 'WICKET!', subline: 'BIG BREAKTHROUGH', accent: 'crimson' });
+      } else {
+        triggerBowlerIntroCard();
+      }
+    },
+    [onTriggerGraphic, triggerBowlerIntroCard]
+  );
+
+  // Auto-show Bowler Intro card when a new bowler starts bowling (if image or bowler photo exists)
+  useEffect(() => {
+    const bId = currentBowler?.playerId;
+    if (!bId) return;
+    if (lastBowlerIntroIdRef.current === null) {
+      lastBowlerIntroIdRef.current = bId;
+      return;
+    }
+    if (lastBowlerIntroIdRef.current !== bId) {
+      lastBowlerIntroIdRef.current = bId;
+      if (mediaAssets.bowlerPhotos?.[bId] || mediaAssets.bowlerIntroImage) {
+        triggerBowlerIntroCard();
+      }
+    }
+  }, [currentBowler?.playerId, mediaAssets.bowlerIntroImage, mediaAssets.bowlerPhotos, triggerBowlerIntroCard]);
+
+  // Helper to collect best audio tracks (mixed Mic + Background Audio + Crowd, fallback to raw mic)
+  const getLiveAudioTracks = useCallback((): MediaStreamTrack[] => {
+    const mixed = mixerDestRef.current?.stream.getAudioTracks().filter((t) => t.readyState === 'live') ?? [];
+    if (mixed.length > 0 && (micSourceRef.current || bgSourceRef.current || crowdSourceRef.current)) {
+      return mixed;
+    }
+    return streamRef.current?.getAudioTracks().filter((t) => t.readyState === 'live') ?? [];
+  }, []);
 
   const flipCamera = async () => {
     const next = facingMode === 'environment' ? 'user' : 'environment';
@@ -643,7 +1612,7 @@ export const CameraBroadcastView: React.FC<CameraBroadcastViewProps> = ({
       const h = canvas.height;
       const video = videoRef.current;
       const dZoom = Math.max(1, digitalZoomRef.current);
-      if (video && video.readyState >= 2 && streamRef.current) {
+      if (video && video.readyState >= 2 && video.videoWidth > 0 && streamRef.current) {
         const vw = video.videoWidth;
         const vh = video.videoHeight;
         const vr = vw / Math.max(1, vh);
@@ -659,7 +1628,15 @@ export const CameraBroadcastView: React.FC<CameraBroadcastViewProps> = ({
         const sh = baseSh / dZoom;
         const sx = (vw - sw) / 2;
         const sy = (vh - sh) / 2;
-        ctx.drawImage(video, sx, sy, sw, sh, 0, 0, w, h);
+        try {
+          ctx.drawImage(video, sx, sy, sw, sh, 0, 0, w, h);
+        } catch {
+          // Keep canvas transparent so the hardware <video> underneath stays visible
+          ctx.clearRect(0, 0, w, h);
+        }
+      } else if (cameraActiveRef.current) {
+        // Keep canvas transparent while hardware <video> warms up so live camera shows directly!
+        ctx.clearRect(0, 0, w, h);
       } else if (fallbackImgRef.current) {
         const img = fallbackImgRef.current;
         const iw = img.naturalWidth || w;
@@ -677,39 +1654,89 @@ export const CameraBroadcastView: React.FC<CameraBroadcastViewProps> = ({
         const sh = baseSh / dZoom;
         const sx = (iw - sw) / 2;
         const sy = (ih - sh) / 2;
-        ctx.drawImage(img, sx, sy, sw, sh, 0, 0, w, h);
+        try {
+          ctx.drawImage(img, sx, sy, sw, sh, 0, 0, w, h);
+        } catch {
+          ctx.fillStyle = '#0A0D12';
+          ctx.fillRect(0, 0, w, h);
+        }
       } else {
         ctx.fillStyle = '#0A0D12';
         ctx.fillRect(0, 0, w, h);
       }
 
       const s = stateRef.current;
-      drawScorebugOnCanvas(
-        ctx,
-        w,
-        h,
-        s.match,
-        s.summary,
-        s.teamsById,
-        s.streamSession,
-        s.activeGraphic
-      );
-      if (logoImgRef.current) {
-        const lw = 72;
-        const lh = 61;
-        const lx = w - lw - 24;
-        const ly = 28;
-        ctx.save();
-        ctx.globalAlpha = 0.94;
-        ctx.fillStyle = 'rgba(7, 11, 24, 0.78)';
-        ctx.strokeStyle = 'rgba(245, 183, 66, 0.48)';
-        ctx.lineWidth = 1.5;
-        ctx.beginPath();
-        ctx.roundRect(lx - 5, ly - 5, lw + 10, lh + 10, 10);
-        ctx.fill();
-        ctx.stroke();
-        ctx.drawImage(logoImgRef.current, lx, ly, lw, lh);
-        ctx.restore();
+      const nowMs = performance.now();
+      const scoreKey = `${s.summary.totalRuns}-${s.summary.wickets}`;
+      if (scorePopRef.current.key !== scoreKey) {
+        scorePopRef.current = { key: scoreKey, startMs: nowMs };
+      }
+      const elapsedPop = nowMs - scorePopRef.current.startMs;
+      const scorePopScale =
+        elapsedPop < 480
+          ? 1 + 0.16 * Math.sin((elapsedPop / 480) * Math.PI)
+          : 1;
+
+      const eventImg = s.activeEventImageUrl
+        ? eventImgCacheRef.current.get(s.activeEventImageUrl) ?? null
+        : null;
+
+      const getFlagImg = (team?: Team): HTMLImageElement | null => {
+        const country = resolveTeamCountry(team);
+        if (!country) return null;
+        let img = flagImgCacheRef.current.get(country.code);
+        if (!img) {
+          const uri = getCountryFlagDataUrl(country);
+          if (!uri) return null;
+          img = new Image();
+          img.src = uri;
+          flagImgCacheRef.current.set(country.code, img);
+        }
+        return img.complete && img.naturalWidth > 0 ? img : null;
+      };
+
+      const battingFlagImg = getFlagImg(s.teamsById[s.summary.battingTeamId]);
+      const bowlingFlagImg = getFlagImg(s.teamsById[s.summary.bowlingTeamId]);
+
+      try {
+        drawScorebugOnCanvas(
+          ctx,
+          w,
+          h,
+          s.match,
+          s.summary,
+          s.teamsById,
+          s.streamSession,
+          s.activeGraphic,
+          nowMs,
+          scorePopScale,
+          eventImg,
+          battingFlagImg,
+          bowlingFlagImg
+        );
+      } catch {
+        // Prevent any overlay glitch from stopping the camera loop
+      }
+      if (logoImgRef.current && !s.isPremium) {
+        try {
+          const lw = 76;
+          const lh = 64;
+          const lx = w - lw - 22;
+          const ly = 22;
+          ctx.save();
+          ctx.globalAlpha = 0.94;
+          ctx.fillStyle = 'rgba(7, 11, 24, 0.78)';
+          ctx.strokeStyle = 'rgba(245, 183, 66, 0.55)';
+          ctx.lineWidth = 1.8;
+          ctx.beginPath();
+          ctx.roundRect(lx - 5, ly - 5, lw + 10, lh + 10, 10);
+          ctx.fill();
+          ctx.stroke();
+          ctx.drawImage(logoImgRef.current, lx, ly, lw, lh);
+          ctx.restore();
+        } catch {
+          // ignore logo draw errors
+        }
       }
       rafRef.current = requestAnimationFrame(renderFrame);
     };
@@ -733,9 +1760,7 @@ export const CameraBroadcastView: React.FC<CameraBroadcastViewProps> = ({
     recordedChunksRef.current = [];
     setRecordSeconds(0);
     const canvasStream = canvas.captureStream(30);
-    if (streamRef.current) {
-      streamRef.current.getAudioTracks().forEach((track) => canvasStream.addTrack(track));
-    }
+    getLiveAudioTracks().forEach((track) => canvasStream.addTrack(track));
     const mimeType = MediaRecorder.isTypeSupported('video/webm;codecs=vp9,opus')
       ? 'video/webm;codecs=vp9,opus'
       : MediaRecorder.isTypeSupported('video/webm')
@@ -818,6 +1843,10 @@ export const CameraBroadcastView: React.FC<CameraBroadcastViewProps> = ({
     setYtInput(streamSession.youtubeUrl ?? '');
   }, [streamSession.youtubeUrl]);
 
+  useEffect(() => {
+    setFbInput(streamSession.facebookUrl ?? '');
+  }, [streamSession.facebookUrl]);
+
   const stopYoutubeRelay = useCallback(() => {
     if (rtmpRecorderRef.current && rtmpRecorderRef.current.state !== 'inactive') {
       try {
@@ -848,13 +1877,110 @@ export const CameraBroadcastView: React.FC<CameraBroadcastViewProps> = ({
     };
   }, [stopYoutubeRelay]);
 
+  // Play optional stadium cue chime when a big event hits (SIX / FOUR / WICKET / 50 / 100)
+  useEffect(() => {
+    if (!soundEnabled || !activeGraphic) return;
+    if (lastCueGraphicIdRef.current === activeGraphic.id) return;
+    lastCueGraphicIdRef.current = activeGraphic.id;
+    const t = activeGraphic.type;
+    if (t === 'SIX' || t === 'FOUR' || t === 'WICKET' || t === 'HAT_TRICK' || t === 'FIFTY' || t === 'CENTURY' || t === 'MILESTONE') {
+      playBroadcastCue(t);
+    } else {
+      playBroadcastCue('OTHER');
+    }
+  }, [activeGraphic, soundEnabled]);
+
+  // Track actual viewport orientation so we can apply guaranteed CSS 90-degree rotation when OS/browser blocks orientation.lock
+  useEffect(() => {
+    const updateOrientation = () => {
+      setIsPortrait(window.innerHeight > window.innerWidth);
+    };
+    updateOrientation();
+    window.addEventListener('resize', updateOrientation);
+    window.addEventListener('orientationchange', updateOrientation);
+    return () => {
+      window.removeEventListener('resize', updateOrientation);
+      window.removeEventListener('orientationchange', updateOrientation);
+    };
+  }, []);
+
+  // Toggle true Full-Screen Landscape Broadcast Mode (works on APK, phones, iOS & iframes!)
+  const toggleFullscreenRotate = useCallback(async () => {
+    const next = !isFullscreen;
+    setIsFullscreen(next);
+    setFsDrawerOpen(false);
+    const androidBridge = (window as unknown as {
+      AndroidScreen?: { setOrientation?: (mode: string) => void };
+    }).AndroidScreen;
+    try {
+      const orientationApi = screen.orientation as unknown as {
+        lock?: (mode: string) => Promise<void>;
+        unlock?: () => void;
+      };
+      if (next) {
+        androidBridge?.setOrientation?.('landscape');
+        if (document.documentElement.requestFullscreen && !document.fullscreenElement) {
+          await document.documentElement.requestFullscreen().catch(() => {});
+        }
+        if (orientationApi?.lock) {
+          await orientationApi.lock('landscape').catch(() => {});
+        }
+      } else {
+        androidBridge?.setOrientation?.('auto');
+        if (orientationApi?.unlock) {
+          orientationApi.unlock();
+        }
+        if (document.fullscreenElement && document.exitFullscreen) {
+          await document.exitFullscreen().catch(() => {});
+        }
+      }
+    } catch {
+      // Browser/iframe restricted orientation.lock — CSS 90° rotated full-viewport fallback handles it immediately!
+    }
+  }, [isFullscreen]);
+
+  useEffect(() => {
+    const handleFsChange = () => {
+      // Only exit if user pressed browser Escape out of real fullscreen
+      if (!document.fullscreenElement && isFullscreen && !isPortrait) {
+        const androidBridge = (window as unknown as {
+          AndroidScreen?: { setOrientation?: (mode: string) => void };
+        }).AndroidScreen;
+        androidBridge?.setOrientation?.('auto');
+      }
+    };
+    document.addEventListener('fullscreenchange', handleFsChange);
+    return () => document.removeEventListener('fullscreenchange', handleFsChange);
+  }, [isFullscreen, isPortrait]);
+
+  const resolveRelayWsUrl = (): string | null => {
+    const custom = relayServerUrl.trim();
+    if (custom) {
+      try {
+        const parsed = new URL(custom.startsWith('ws') ? custom : `wss://${custom}`);
+        const isLocal = parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1';
+        if (parsed.protocol === 'wss:' || (parsed.protocol === 'ws:' && isLocal)) {
+          return `${parsed.protocol}//${parsed.host}/ws/rtmp`;
+        }
+        return null;
+      } catch {
+        return null;
+      }
+    }
+    if (standaloneMode) return null;
+    const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+    return `${proto}//${window.location.host}/ws/rtmp`;
+  };
+
   const startYoutubeRelay = async () => {
-    if (standaloneMode) {
+    const wsUrl = resolveRelayWsUrl();
+    if (!wsUrl) {
+      setShowYoutubePanel(true);
       setYtStatus('error');
       setYtMessage(
         label(
-          'Live RTMP push requires the web server relay. Save your YouTube link below or record & upload from this device.',
-          'सीधे YouTube RTMP के लिए सर्वर कनेक्शन चाहिए। नीचे अपना YouTube लिंक सेव करें या वीडियो रिकॉर्ड करें।',
+          `Enter your live Web App Server URL below (or open the web app) to push direct RTMP to ${livePlatformName} from APK.`,
+          `APK से सीधे ${livePlatformName} करने के लिए नीचे अपना वेब सर्वर URL डालें या ब्राउज़र ऐप खोलें।`,
           lang
         )
       );
@@ -864,43 +1990,53 @@ export const CameraBroadcastView: React.FC<CameraBroadcastViewProps> = ({
     if (!cleanKey) {
       setShowYoutubePanel(true);
       setYtStatus('error');
-      setYtMessage(label('Enter your YouTube Stream Key first.', 'पहले अपनी YouTube Stream Key डालें।', lang));
+      setYtMessage(
+        label(
+          `Enter your ${isFacebookMode ? 'Facebook' : 'YouTube'} Stream Key first.`,
+          `पहले अपनी ${isFacebookMode ? 'Facebook' : 'YouTube'} Stream Key डालें।`,
+          lang
+        )
+      );
       return;
     }
     const canvas = canvasRef.current;
     if (!canvas) return;
 
     setYtStatus('connecting');
-    setYtMessage(label('Connecting to YouTube Live...', 'YouTube Live से कनेक्ट हो रहा है...', lang));
+    setYtMessage(label(`Connecting to ${livePlatformName}...`, `${livePlatformName} से कनेक्ट हो रहा है...`, lang));
 
-    const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const ws = new WebSocket(`${proto}//${window.location.host}/ws/rtmp`);
+    const ws = new WebSocket(wsUrl);
     rtmpWsRef.current = ws;
 
     ws.onopen = () => {
+      const audioTracks = getLiveAudioTracks();
+      const defaultUrl = isFacebookMode ? DEFAULT_FACEBOOK_RTMP_URL : DEFAULT_YOUTUBE_RTMP_URL;
       ws.send(
         JSON.stringify({
           type: 'start',
           matchId: match.id,
-          rtmpUrl: rtmpUrl.trim() || DEFAULT_YOUTUBE_RTMP_URL,
+          rtmpUrl: rtmpUrl.trim() || defaultUrl,
           streamKey: cleanKey,
+          hasAudio: audioTracks.length > 0,
         })
       );
 
       try {
         const videoStream = canvas.captureStream(30);
-        const audioTracks = streamRef.current?.getAudioTracks() ?? [];
         const combined = new MediaStream([
           ...videoStream.getVideoTracks(),
           ...audioTracks,
         ]);
-        const mime = MediaRecorder.isTypeSupported('video/webm;codecs=vp8,opus')
-          ? 'video/webm;codecs=vp8,opus'
-          : 'video/webm';
-        const rec = new MediaRecorder(combined, {
-          mimeType: mime,
-          videoBitsPerSecond: 2_500_000,
-        });
+        const candidateMimes = [
+          'video/webm;codecs=vp8,opus',
+          'video/webm;codecs=h264,opus',
+          'video/webm;codecs=vp8',
+          'video/webm',
+        ];
+        const chosenMime = candidateMimes.find((m) => MediaRecorder.isTypeSupported(m)) ?? '';
+        const rec = chosenMime
+          ? new MediaRecorder(combined, { mimeType: chosenMime, videoBitsPerSecond: 2_500_000 })
+          : new MediaRecorder(combined);
         rec.ondataavailable = (ev) => {
           if (ev.data.size > 0 && ws.readyState === WebSocket.OPEN) {
             ev.data.arrayBuffer().then((buf) => {
@@ -908,7 +2044,7 @@ export const CameraBroadcastView: React.FC<CameraBroadcastViewProps> = ({
             });
           }
         };
-        rec.start(500);
+        rec.start(400);
         rtmpRecorderRef.current = rec;
       } catch {
         setYtStatus('error');
@@ -920,12 +2056,15 @@ export const CameraBroadcastView: React.FC<CameraBroadcastViewProps> = ({
     ws.onmessage = (ev) => {
       try {
         const msg = JSON.parse(String(ev.data)) as { type?: string; message?: string };
-        if (msg.type === 'status') {
+        if (msg.type === 'connecting') {
+          setYtStatus('connecting');
+          setYtMessage(msg.message ?? label(`Connecting to ${livePlatformName}...`, `${livePlatformName} से कनेक्ट हो रहा है...`, lang));
+        } else if (msg.type === 'status') {
           setYtStatus('live');
-          setYtMessage(msg.message ?? label('LIVE on YouTube!', 'YouTube पर LIVE है!', lang));
+          setYtMessage(msg.message ?? label(`LIVE on ${livePlatformName}!`, `${livePlatformName} पर LIVE है!`, lang));
         } else if (msg.type === 'error') {
           setYtStatus('error');
-          setYtMessage(msg.message ?? label('YouTube connection error.', 'YouTube कनेक्शन में समस्या।', lang));
+          setYtMessage(msg.message ?? label(`${livePlatformName} connection error.`, `${livePlatformName} कनेक्शन में समस्या।`, lang));
           if (rtmpRecorderRef.current && rtmpRecorderRef.current.state !== 'inactive') {
             rtmpRecorderRef.current.stop();
           }
@@ -985,6 +2124,46 @@ export const CameraBroadcastView: React.FC<CameraBroadcastViewProps> = ({
     });
     setYtStatus('idle');
     setYtMessage(label('YouTube channel/live link saved for viewers!', 'YouTube लिंक लाइव दर्शकों के लिए सेव हो गया!', lang));
+  };
+
+  const handleSaveFacebookLink = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmed = fbInput.trim();
+    if (!trimmed) {
+      await onUpdateSession({ facebookUrl: '' });
+      setYtMessage(label('Facebook link cleared.', 'Facebook लिंक हटा दिया गया।', lang));
+      return;
+    }
+    const parsed = parseFacebookUrl(trimmed);
+    if (!parsed) {
+      setYtStatus('error');
+      setYtMessage(
+        label(
+          'Enter a valid Facebook link (e.g. facebook.com/YourPage/live or fb.watch/...)',
+          'सही Facebook लिंक डालें (जैसे facebook.com/YourPage/live या fb.watch/...)',
+          lang
+        )
+      );
+      return;
+    }
+    await onUpdateSession({
+      facebookUrl: parsed.cleanUrl,
+      platform: 'facebook',
+      destinationLabel: 'Facebook Live',
+      hasStreamKey: Boolean(streamKey.trim()),
+    });
+    setYtStatus('idle');
+    setYtMessage(label('Facebook Live link saved for viewers!', 'Facebook लिंक लाइव दर्शकों के लिए सेव हो गया!', lang));
+  };
+
+  const switchLivePlatform = (target: 'youtube' | 'facebook') => {
+    onChangeRtmpUrl(target === 'facebook' ? DEFAULT_FACEBOOK_RTMP_URL : DEFAULT_YOUTUBE_RTMP_URL);
+    setYtStatus((cur) => (cur === 'error' ? 'idle' : cur));
+    setYtMessage(null);
+    void onUpdateSession({
+      platform: target,
+      destinationLabel: target === 'facebook' ? 'Facebook Live' : 'YouTube Live',
+    });
   };
 
   const openWicketModal = (presetType: WicketType = 'Caught') => {
@@ -1180,16 +2359,35 @@ export const CameraBroadcastView: React.FC<CameraBroadcastViewProps> = ({
     return base;
   }, [maxZoom]);
 
+  const useCssLandscapeRotate = isFullscreen && isPortrait;
+
   return (
     <div className="space-y-4">
-      <video ref={videoRef} playsInline muted className="hidden" />
-
-      {/* PINNED LIVE CAMERA + BROADCAST SCOREBUG VIEWPORT (stays fixed on mobile while controls scroll underneath!) */}
+      {/* FULL-SCREEN / GUARANTEED 90°-ROTATED LANDSCAPE LIVE CAMERA + JIOHOTSTAR BROADCAST SCOREBUG */}
       <div
+        ref={viewportContainerRef}
+        style={
+          useCssLandscapeRotate
+            ? {
+                position: 'fixed',
+                top: '50%',
+                left: '50%',
+                width: '100dvh',
+                height: '100dvw',
+                transform: `translate(-50%, -50%) rotate(${rotateAngle}deg)`,
+                transformOrigin: 'center center',
+                zIndex: 60,
+              }
+            : undefined
+        }
         className={
-          cameraPinned
-            ? 'sticky top-[66px] md:top-[70px] z-20 -mx-3 sm:mx-0 px-3 sm:px-0 pt-1 pb-2 bg-[#0A0D12]/98 backdrop-blur-md shadow-[0_14px_30px_rgba(0,0,0,0.72)]'
-            : ''
+          useCssLandscapeRotate
+            ? 'bg-black flex items-center justify-center overflow-hidden'
+            : isFullscreen
+              ? 'fixed inset-0 z-50 bg-black flex items-center justify-center'
+              : cameraPinned
+                ? 'sticky top-[66px] md:top-[70px] z-20 -mx-3 sm:mx-0 px-3 sm:px-0 pt-1 pb-2 bg-[#0A0D12]/98 backdrop-blur-md shadow-[0_14px_30px_rgba(0,0,0,0.72)]'
+                : ''
         }
       >
         <div
@@ -1197,53 +2395,725 @@ export const CameraBroadcastView: React.FC<CameraBroadcastViewProps> = ({
           onTouchMove={handleViewportTouchMove}
           onTouchEnd={handleViewportTouchEnd}
           onTouchCancel={handleViewportTouchEnd}
-          className="relative w-full aspect-video rounded-2xl overflow-hidden bg-[#0A0D12] border border-white/15 shadow-2xl touch-pan-y select-none"
+          className={`relative bg-black overflow-hidden touch-pan-y select-none ${
+            isFullscreen
+              ? 'w-full h-full rounded-none border-0 flex items-center justify-center'
+              : 'w-full aspect-video rounded-2xl border border-white/15 shadow-2xl'
+          }`}
         >
-          <canvas ref={canvasRef} width={1280} height={720} className="w-full h-full object-cover block" />
+          {/* Real full-size hardware video layer directly underneath canvas so Android WebView/iOS/Chrome NEVER throttle camera decoding! */}
+          <video
+            ref={videoRef}
+            autoPlay
+            playsInline
+            muted
+            onLoadedMetadata={(e) => {
+              void e.currentTarget.play().catch(() => {});
+            }}
+            onCanPlay={(e) => {
+              void e.currentTarget.play().catch(() => {});
+            }}
+            onPlaying={(e) => {
+              if (e.currentTarget.videoWidth > 0) setCameraActive(true);
+            }}
+            className={`absolute inset-0 w-full h-full bg-black pointer-events-none ${
+              ytFitMode === 'fit' ? 'object-contain' : 'object-cover'
+            } ${cameraActive ? 'opacity-100' : 'opacity-0'}`}
+          />
 
-          <div className="absolute top-3 left-3 right-3 flex items-center justify-between gap-2 z-20 pointer-events-none">
-            <div className="flex items-center gap-1.5 pointer-events-auto flex-wrap">
-              {(streamSession.isLive || ytStatus === 'live') && (
-                <span className="inline-flex items-center gap-1.5 rounded-lg bg-[#DC2626] px-2.5 py-1 text-xs font-bold text-white shadow">
-                  <span className="w-2 h-2 rounded-full bg-white animate-live-pulse" />
-                  {ytStatus === 'live' ? label('YT LIVE', 'यूट्यूब लाइव', lang) : label('LIVE', 'लाइव', lang)}
+          {/* Exact YouTube 16:9 (1280×720) broadcast video feed — 100% clean for viewers! */}
+          <canvas
+            ref={canvasRef}
+            width={1280}
+            height={720}
+            className={
+              isFullscreen
+                ? ytFitMode === 'fill'
+                  ? 'relative z-10 w-full h-full object-cover block'
+                  : 'relative z-10 max-w-full max-h-full aspect-video w-full h-auto object-contain block'
+                : 'relative z-10 w-full h-full object-cover block'
+            }
+          />
+
+          {/* Normal view: ultra-minimal indicator ONLY when actually recording/live (ZERO clutter or popup over camera screen) */}
+          {!isFullscreen && (isRecording || ytStatus === 'live') && (
+            <div className="absolute top-2.5 left-2.5 z-20 flex items-center gap-1.5 pointer-events-none">
+              {ytStatus === 'live' && (
+                <span className="inline-flex items-center gap-1 rounded-md bg-[#DC2626]/90 px-2 py-0.5 text-[10px] font-black text-white">
+                  <span className="w-1.5 h-1.5 rounded-full bg-white animate-live-pulse" />
+                  LIVE
                 </span>
               )}
               {isRecording && (
-                <span className="inline-flex items-center gap-1.5 rounded-lg bg-black/75 border border-white/15 px-2.5 py-1 text-xs font-mono-num font-bold text-[#F87171]">
-                  <CircleDot className="w-3.5 h-3.5" />
+                <span className="inline-flex items-center gap-1 rounded-md bg-black/70 px-2 py-0.5 text-[10px] font-mono-num font-bold text-[#FCA5A5]">
                   REC {formatTimer(recordSeconds)}
                 </span>
               )}
-              {zoom > 1.01 && (
-                <span className="inline-flex items-center rounded-lg bg-black/75 border border-[#22C55E]/40 px-2 py-1 text-xs font-mono-num font-bold text-[#4ADE80]">
-                  {zoom.toFixed(1)}×
-                </span>
-              )}
             </div>
+          )}
 
-            <div className="flex items-center gap-1.5 pointer-events-auto">
-              <button
-                type="button"
-                onClick={() => setCameraPinned((p) => !p)}
-                title={cameraPinned ? 'Unpin camera' : 'Pin camera to top'}
-                className="inline-flex items-center gap-1 rounded-lg bg-black/75 border border-white/15 px-2 py-1 text-[10px] font-bold text-white hover:bg-black/90 cursor-pointer"
-              >
-                {cameraPinned ? <Pin className="w-3 h-3 text-[#4ADE80]" /> : <PinOff className="w-3 h-3 text-[#94A3B8]" />}
-                <span>{cameraPinned ? label('Pinned', 'पिन', lang) : label('Pin', 'पिन करें', lang)}</span>
-              </button>
-              <span className="rounded-lg bg-black/65 border border-white/10 px-2 py-1 text-[10px] font-medium text-[#CBD5E1]">
-                {cameraActive
-                  ? facingMode === 'environment'
-                    ? label('Back', 'पीछे', lang)
-                    : label('Front', 'आगे', lang)
-                  : label('Preview', 'प्रीव्यू', lang)}
-              </span>
+          {/* Rotated Full-Screen: SINGLE tiny translucent corner handle to open/close full Editing Studio (keeps screen 100% clean for viewers!) */}
+          {isFullscreen && !fsDrawerOpen && (
+            <button
+              type="button"
+              onClick={() => setFsDrawerOpen(true)}
+              aria-label="Open Studio Editor"
+              className="absolute top-3 left-3 z-30 inline-flex items-center gap-1.5 rounded-full bg-black/45 hover:bg-black/80 border border-white/20 px-3 py-1.5 text-[11px] font-bold text-white/90 backdrop-blur-sm cursor-pointer transition-opacity opacity-65 hover:opacity-100"
+            >
+              <SlidersHorizontal className="w-3.5 h-3.5 text-[#F5B742]" />
+              <span>{label('Edit', 'एडिट', lang)}</span>
+            </button>
+          )}
+
+          {/* Rotated Full-Screen: FULL 5-Tab Broadcast Editing Studio Drawer */}
+          {isFullscreen && fsDrawerOpen && (
+            <div className="absolute inset-y-0 right-0 z-40 w-[330px] max-w-[92%] bg-[#0A0D12]/96 border-l border-white/15 backdrop-blur-md flex flex-col shadow-2xl">
+              {/* Drawer Header */}
+              <div className="px-3 py-2 border-b border-white/10 flex items-center justify-between gap-2 shrink-0">
+                <div className="flex items-center gap-1.5 text-xs font-extrabold text-white">
+                  <SlidersHorizontal className="w-3.5 h-3.5 text-[#F5B742]" />
+                  <span>{label('Studio Editor', 'लाइव एडिट स्टूडियो', lang)}</span>
+                </div>
+                <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={() => setFsDrawerOpen(false)}
+                    title="Clean Viewer Screen"
+                    className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-[#19212E] text-[10px] font-bold text-[#CBD5E1] hover:text-white cursor-pointer"
+                  >
+                    <Eye className="w-3 h-3" />
+                    <span>{label('Clean', 'साफ़', lang)}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setFsDrawerOpen(false);
+                      void toggleFullscreenRotate();
+                    }}
+                    className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-[#DC2626]/20 border border-[#EF4444]/40 text-[10px] font-bold text-[#FCA5A5] cursor-pointer"
+                  >
+                    <Minimize2 className="w-3 h-3" />
+                    <span>{label('Exit', 'बाहर', lang)}</span>
+                  </button>
+                </div>
+              </div>
+
+              {/* 6 Full-Feature Editing Tabs (incl. Mic/BG Audio & Event Images) */}
+              <div className="grid grid-cols-6 gap-1.5 p-1.5 border-b border-white/10 bg-[#070B18] shrink-0">
+                {([
+                  ['score', label('Score', 'स्कोर', lang)],
+                  ['colors', label('Colors', 'रंग', lang)],
+                  ['camera', label('Cam', 'कैमरा', lang)],
+                  ['audio', label('Audio', 'माइक', lang)],
+                  ['moments', label('TV', 'टीवी', lang)],
+                  ['youtube', label('Live', 'लाइव', lang)],
+                ] as const).map(([key, text]) => (
+                  <button
+                    key={key}
+                    type="button"
+                    onClick={() => setFsTab(key)}
+                    className={`py-1.5 rounded-lg text-[10px] font-extrabold cursor-pointer truncate btn-3d btn-3d-sm ${
+                      fsTab === key
+                        ? key === 'youtube'
+                          ? 'btn-3d-youtube'
+                          : 'btn-3d-gold'
+                        : 'btn-3d-dark text-[#CBD5E1]'
+                    }`}
+                  >
+                    {text}
+                  </button>
+                ))}
+              </div>
+
+              {/* Scrollable Drawer Body */}
+              <div className="flex-1 overflow-y-auto p-3 space-y-3 text-xs">
+                {/* TAB 1: FULL SCORE & PLAYERS */}
+                {fsTab === 'score' && (
+                  <div className="space-y-2.5">
+                    <div className="flex items-center justify-between px-2.5 py-2 rounded-xl bg-[#121720] border border-white/10">
+                      <span className="font-display text-2xl font-black text-white font-mono-num">
+                        {summary.totalRuns}/{summary.wickets}
+                      </span>
+                      <span className="font-mono-num text-xs font-bold text-[#F5B742]">
+                        ({summary.oversDisplay}) · CRR {summary.runRate.toFixed(2)}
+                      </span>
+                    </div>
+
+                    <div className="grid grid-cols-4 gap-1.5">
+                      {[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map((n) => (
+                        <button
+                          key={n}
+                          type="button"
+                          disabled={busy || summary.isInningsComplete}
+                          onClick={() => void handleRunTap(n)}
+                          className={`h-10 rounded-xl font-display text-2xl font-black cursor-pointer disabled:opacity-45 btn-3d btn-3d-sm ${
+                            n === 6
+                              ? 'btn-3d-gold'
+                              : n === 4
+                                ? 'btn-3d-green'
+                                : n === 1
+                                  ? 'btn-3d-blue'
+                                  : n === 2
+                                    ? 'btn-3d-teal'
+                                    : n === 3
+                                      ? 'btn-3d-orange'
+                                      : 'btn-3d-slate'
+                          }`}
+                        >
+                          {n}
+                        </button>
+                      ))}
+                      <button
+                        type="button"
+                        disabled={busy || summary.isInningsComplete}
+                        onClick={() => openWicketModal('Caught')}
+                        className="h-10 rounded-xl btn-3d btn-3d-sm btn-3d-red text-xs font-black cursor-pointer"
+                      >
+                        OUT
+                      </button>
+                    </div>
+
+                    <div className="grid grid-cols-4 gap-1.5">
+                      {EXTRAS_BI.map((ext) => (
+                        <button
+                          key={ext.code}
+                          type="button"
+                          onClick={() => setSelectedExtra((cur) => (cur === ext.code ? null : ext.code))}
+                          className={`py-2 rounded-lg text-[11px] font-black cursor-pointer btn-3d btn-3d-sm ${
+                            selectedExtra === ext.code
+                              ? 'btn-3d-gold'
+                              : 'btn-3d-indigo'
+                          }`}
+                        >
+                          {ext.code}
+                        </button>
+                      ))}
+                    </div>
+
+                    <div className="grid grid-cols-3 gap-1.5">
+                      <button
+                        type="button"
+                        disabled={busy || match.balls.length === 0}
+                        onClick={onUndo}
+                        className="py-2 rounded-lg btn-3d btn-3d-sm btn-3d-slate text-[11px] font-bold cursor-pointer"
+                      >
+                        Undo
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void onAction('swap_strike')}
+                        className="py-2 rounded-lg btn-3d btn-3d-sm btn-3d-slate text-[11px] font-bold cursor-pointer"
+                      >
+                        Swap
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busy || summary.isInningsComplete}
+                        onClick={() => void onAction('end_current_over')}
+                        className="py-2 rounded-lg bg-[#19212E] border border-white/12 text-[11px] font-bold text-[#FDE68A] cursor-pointer"
+                      >
+                        End Over
+                      </button>
+                    </div>
+
+                    <div className="space-y-1.5 pt-1">
+                      <button
+                        type="button"
+                        onClick={() => setShowBatterSheet('striker')}
+                        className="w-full px-2.5 py-2 rounded-lg bg-[#121720] border border-white/10 flex items-center justify-between text-left cursor-pointer"
+                      >
+                        <span className="truncate font-bold text-white">▸ {striker?.name ?? 'Striker'}</span>
+                        <span className="font-mono-num text-[#4ADE80] font-bold">{striker?.runs ?? 0}({striker?.balls ?? 0})</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setShowBatterSheet('nonStriker')}
+                        className="w-full px-2.5 py-2 rounded-lg bg-[#121720] border border-white/10 flex items-center justify-between text-left cursor-pointer"
+                      >
+                        <span className="truncate font-semibold text-[#CBD5E1]">{nonStriker?.name ?? 'Non-Striker'}</span>
+                        <span className="font-mono-num text-[#CBD5E1]">{nonStriker?.runs ?? 0}({nonStriker?.balls ?? 0})</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setShowBowlerSheet(true)}
+                        className="w-full px-2.5 py-2 rounded-lg bg-[#121720] border border-white/10 flex items-center justify-between text-left cursor-pointer"
+                      >
+                        <span className="truncate font-bold text-[#FDE68A]">{currentBowler?.name ?? 'Bowler'}</span>
+                        <span className="font-mono-num text-[#FDE68A] font-bold">
+                          {currentBowler ? `${currentBowler.wickets}-${currentBowler.runs}` : '0-0'}
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={openMatchEditModal}
+                        className="w-full py-2 rounded-lg bg-[#19212E] border border-white/10 text-[11px] font-bold text-[#FDE68A] cursor-pointer"
+                      >
+                        Edit Match Title / Overs
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {/* TAB 2: 50 COLORS, LETTER SIZE, OVERLAYS & PREMIUM LOGO WATERMARK */}
+                {fsTab === 'colors' && (
+                  <div className="space-y-3">
+                    <ScorecardThemePicker
+                      selectedThemeId={streamSession.overlay.scorecardThemeId}
+                      selectedSize={streamSession.overlay.scorecardSize}
+                      powerplayLabel={streamSession.overlay.powerplayLabel ?? ''}
+                      onSelectTheme={(id) => void onUpdateSession({ overlay: { scorecardThemeId: id } })}
+                      onSelectSize={(sz) => void onUpdateSession({ overlay: { scorecardSize: sz } })}
+                      onSelectPowerplay={(pp) => void onUpdateSession({ overlay: { powerplayLabel: pp } })}
+                    />
+
+                    <div className="grid grid-cols-2 gap-1.5 pt-2 border-t border-white/10">
+                      {([
+                        ['showScorebug', 'Scorebug'],
+                        ['showTicker', 'Ticker'],
+                        ['showPartnershipBar', 'Partnership'],
+                        ['showRunRateBadge', 'Run Rate'],
+                      ] as const).map(([key, name]) => {
+                        const on = streamSession.overlay[key];
+                        return (
+                          <button
+                            key={key}
+                            type="button"
+                            onClick={() => void onUpdateSession({ overlay: { [key]: !on } })}
+                            className={`py-2 px-2 rounded-lg border text-[11px] font-bold cursor-pointer ${
+                              on
+                                ? 'bg-[#14532D]/45 border-[#22C55E]/45 text-[#86EFAC]'
+                                : 'bg-[#121720] border-white/12 text-[#94A3B8]'
+                            }`}
+                          >
+                            {name}: {on ? 'ON' : 'OFF'}
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => setShowPremiumModal(true)}
+                      className={`w-full py-2.5 px-3 rounded-xl border text-xs font-extrabold flex items-center justify-between gap-2 cursor-pointer ${
+                        isPremium
+                          ? 'bg-[#14532D]/40 border-[#22C55E]/50 text-[#86EFAC]'
+                          : 'bg-[#78350F]/35 border-amber-400/50 text-[#FDE68A]'
+                      }`}
+                    >
+                      <span className="inline-flex items-center gap-1.5">
+                        <Crown className="w-4 h-4" />
+                        <span>Video Logo Watermark</span>
+                      </span>
+                      <span>{isPremium ? 'OFF (Pro)' : 'ON (Free)'}</span>
+                    </button>
+                  </div>
+                )}
+
+                {/* TAB 3: CAMERA, ZOOM, 16:9 YOUTUBE SIZE, RECORD, REPLAY */}
+                {fsTab === 'camera' && (
+                  <div className="space-y-2.5">
+                    <div className="grid grid-cols-2 gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => (cameraActive ? stopCamera() : void startCamera())}
+                        className={`py-2.5 rounded-xl font-bold text-xs cursor-pointer ${
+                          cameraActive
+                            ? 'bg-[#DC2626] text-white'
+                            : 'bg-[#16A34A] text-white'
+                        }`}
+                      >
+                        {cameraActive ? label('Stop Camera', 'कैमरा बंद', lang) : label('Open Camera', 'कैमरा चालू', lang)}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void flipCamera()}
+                        className="py-2.5 rounded-xl bg-[#19212E] border border-white/12 font-bold text-xs text-white cursor-pointer"
+                      >
+                        {label('Flip Cam', 'कैमरा पलटें', lang)}
+                      </button>
+                    </div>
+
+                    <div className="rounded-xl bg-[#121720] border border-white/10 p-2.5 space-y-2">
+                      <div className="flex items-center justify-between text-[11px] font-bold text-[#CBD5E1]">
+                        <span>{label('Zoom', 'ज़ूम', lang)}</span>
+                        <span className="text-[#4ADE80] font-mono-num">{zoom.toFixed(1)}×</span>
+                      </div>
+                      <input
+                        type="range"
+                        min={1}
+                        max={maxZoom}
+                        step={0.1}
+                        value={zoom}
+                        onChange={(e) => void applyZoom(Number(e.target.value))}
+                        className="w-full accent-[#22C55E]"
+                      />
+                      <div className="grid grid-cols-5 gap-1">
+                        {[1, 1.5, 2, 3, 5].map((z) => (
+                          <button
+                            key={z}
+                            type="button"
+                            onClick={() => void applyZoom(z)}
+                            className={`py-1 rounded-md text-[11px] font-mono-num font-bold cursor-pointer ${
+                              Math.abs(zoom - z) < 0.2 ? 'bg-[#16A34A] text-white' : 'bg-[#0A0D12] text-[#CBD5E1]'
+                            }`}
+                          >
+                            {z}×
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setYtFitMode((m) => (m === 'fit' ? 'fill' : 'fit'))}
+                        className="py-2 rounded-xl bg-[#121720] border border-white/12 font-bold text-[11px] text-[#FDE68A] cursor-pointer"
+                      >
+                        {ytFitMode === 'fit' ? 'YouTube 16:9 Fit' : 'Screen Fill'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={toggleMic}
+                        className="py-2 rounded-xl bg-[#121720] border border-white/12 font-bold text-[11px] text-white cursor-pointer"
+                      >
+                        {micMuted ? 'Mic OFF' : 'Mic ON'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => (isRecording ? stopRecording() : startRecording())}
+                        className={`py-2.5 rounded-xl font-bold text-xs cursor-pointer ${
+                          isRecording ? 'bg-[#DC2626] text-white' : 'bg-[#19212E] border border-white/12 text-white'
+                        }`}
+                      >
+                        {isRecording ? `Stop (${formatTimer(recordSeconds)})` : 'Record Video'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={openInstantReplay}
+                        className="py-2.5 rounded-xl bg-[#19212E] border border-white/12 font-bold text-xs text-[#FDE68A] cursor-pointer"
+                      >
+                        Instant Replay
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void handleCaptureHighlight()}
+                        className="py-2 rounded-xl bg-[#19212E] border border-white/12 font-bold text-[11px] text-white cursor-pointer"
+                      >
+                        Save Highlight
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setSoundEnabled((s) => !s)}
+                        className="py-2 rounded-xl bg-[#19212E] border border-white/12 font-bold text-[11px] text-white cursor-pointer"
+                      >
+                        {soundEnabled ? 'Sound ON' : 'Sound OFF'}
+                      </button>
+                    </div>
+
+                    {useCssLandscapeRotate && (
+                      <button
+                        type="button"
+                        onClick={() => setRotateAngle((a) => (a === 90 ? 270 : 90))}
+                        className="w-full py-2 rounded-xl bg-[#F5B742]/20 border border-[#F5B742]/45 text-[#FDE68A] font-bold text-xs cursor-pointer"
+                      >
+                        Rotate Screen 180°
+                      </button>
+                    )}
+                  </div>
+                )}
+
+                {/* TAB 3B: EXTERNAL MIC, BACKGROUND AUDIO & EVENT IMAGES */}
+                {fsTab === 'audio' && (
+                  <AudioAndMediaStudio
+                    compact
+                    lang={lang}
+                    micDevices={micDevices}
+                    selectedMicId={selectedMicId}
+                    onSelectMic={(id) => void handleSelectMic(id)}
+                    onRefreshMics={() => void refreshMicDevices(true)}
+                    micMuted={micMuted}
+                    onToggleMic={toggleMic}
+                    micGain={micGain}
+                    onChangeMicGain={setMicGain}
+                    micLevel={micLevel}
+                    bgTrackName={bgTrackName}
+                    bgPlaying={bgPlaying}
+                    bgLoop={bgLoop}
+                    bgVolume={bgVolume}
+                    onUploadBgAudio={handleUploadBgAudio}
+                    onToggleBgPlay={handleToggleBgPlay}
+                    onToggleBgLoop={() => setBgLoop((l) => !l)}
+                    onChangeBgVolume={setBgVolume}
+                    onClearBgAudio={handleClearBgAudio}
+                    crowdEnabled={crowdEnabled}
+                    crowdVolume={crowdVolume}
+                    onToggleCrowd={handleToggleCrowd}
+                    onChangeCrowdVolume={setCrowdVolume}
+                    mediaAssets={mediaAssets}
+                    currentBowlerId={currentBowler?.playerId}
+                    currentBowlerName={currentBowler?.name}
+                    mediaError={mediaError}
+                    onUploadMediaSlot={(slot, file) => void handleUploadMediaSlot(slot, file)}
+                    onRemoveMediaSlot={handleRemoveMediaSlot}
+                    onUploadBowlerPhoto={(bid, file) => void handleUploadBowlerPhoto(bid, file)}
+                    onRemoveBowlerPhoto={handleRemoveBowlerPhoto}
+                    onPreviewSlot={handlePreviewSlot}
+                    onShowBowlerCard={triggerBowlerIntroCard}
+                  />
+                )}
+
+                {/* TAB 4: LIVE TV MOMENTS & CUSTOM HINDI/ENGLISH TEXT */}
+                {fsTab === 'moments' && (
+                  <div className="space-y-2.5">
+                    <form onSubmit={handleShowCustomGraphic} className="space-y-1.5">
+                      <input
+                        type="text"
+                        value={customHeadline}
+                        onChange={(e) => setCustomHeadline(e.target.value)}
+                        placeholder={label('Type TV Headline (Hindi/EN)...', 'टीवी हेडलाइन लिखें...', lang)}
+                        className="w-full rounded-xl bg-[#121720] border border-white/15 px-3 py-2 text-xs text-white placeholder-[#64748B]"
+                      />
+                      <input
+                        type="text"
+                        value={customSubline}
+                        onChange={(e) => setCustomSubline(e.target.value)}
+                        placeholder={label('Subline (optional)...', 'नीचे की लाइन...', lang)}
+                        className="w-full rounded-xl bg-[#121720] border border-white/15 px-3 py-2 text-xs text-white placeholder-[#64748B]"
+                      />
+                      <button
+                        type="submit"
+                        className="w-full py-2 rounded-xl bg-[#F5B742] text-[#0A0D12] font-black text-xs cursor-pointer"
+                      >
+                        {label('Show on Video Screen', 'वीडियो पर दिखाएं', lang)}
+                      </button>
+                    </form>
+
+                    <div className="grid grid-cols-2 gap-1.5">
+                      {([
+                        ['SIX', 'SIX!', 'MASSIVE HIT', 'amber'],
+                        ['FOUR', 'FOUR!', 'BOUNDARY', 'pitch'],
+                        ['WICKET', 'WICKET!', 'BIG BREAKTHROUGH', 'crimson'],
+                        ['HAT_TRICK', 'HAT-TRICK!', '3 IN 3 BALLS', 'crimson'],
+                        ['DRS_REVIEW', 'DRS REVIEW', 'DECISION PENDING', 'amber'],
+                        ['THIRD_UMPIRE', '3RD UMPIRE', 'CHECKING REPLAY', 'slate'],
+                        ['FREE_HIT', 'FREE HIT', 'NEXT DELIVERY', 'amber'],
+                        ['POWERPLAY', 'POWERPLAY', 'FIELD RESTRICTED', 'pitch'],
+                        ['SUPER_OVER', 'SUPER OVER', 'DECIDER', 'crimson'],
+                        ['RAIN_DELAY', 'RAIN DELAY', 'MATCH STOPPED', 'slate'],
+                        ['DRINKS', 'DRINKS BREAK', 'PLAY RESUMES SOON', 'slate'],
+                        ['TIMEOUT', 'TIMEOUT', 'STRATEGIC BREAK', 'amber'],
+                      ] as const).map(([type, headline, subline, accent]) => (
+                        <button
+                          key={type}
+                          type="button"
+                          onClick={() => void onTriggerGraphic({ type, headline, subline, accent })}
+                          className="py-2 px-2 rounded-lg bg-[#121720] border border-white/12 text-[11px] font-bold text-white hover:bg-[#19212E] cursor-pointer"
+                        >
+                          {headline}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {/* TAB 5: YOUTUBE & FACEBOOK LIVE DIRECT RTMP */}
+                {fsTab === 'youtube' && (
+                  <div className="space-y-2.5">
+                    <div className="grid grid-cols-2 gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => switchLivePlatform('youtube')}
+                        className={`py-2 px-2 rounded-lg text-[11px] font-bold inline-flex items-center justify-center gap-1 cursor-pointer btn-3d btn-3d-sm ${
+                          !isFacebookMode
+                            ? 'btn-3d-youtube'
+                            : 'btn-3d-dark text-[#FCA5A5]'
+                        }`}
+                      >
+                        <Youtube className="w-3.5 h-3.5 shrink-0" />
+                        <span>YouTube</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => switchLivePlatform('facebook')}
+                        className={`py-2 px-2 rounded-lg text-[11px] font-bold inline-flex items-center justify-center gap-1 cursor-pointer btn-3d btn-3d-sm ${
+                          isFacebookMode
+                            ? 'btn-3d-facebook'
+                            : 'btn-3d-dark text-[#93C5FD]'
+                        }`}
+                      >
+                        <Facebook className="w-3.5 h-3.5 shrink-0" />
+                        <span>Facebook</span>
+                      </button>
+                    </div>
+                    <form
+                      onSubmit={isFacebookMode ? handleSaveFacebookLink : handleSaveYoutubeLink}
+                      className="space-y-1.5"
+                    >
+                      <input
+                        type="url"
+                        value={isFacebookMode ? fbInput : ytInput}
+                        onChange={(e) => (isFacebookMode ? setFbInput(e.target.value) : setYtInput(e.target.value))}
+                        placeholder={isFacebookMode ? 'https://facebook.com/YourPage/live' : 'https://youtube.com/live/...'}
+                        className="w-full rounded-xl bg-[#121720] border border-white/15 px-3 py-2 text-xs text-white placeholder-[#64748B]"
+                      />
+                      <button
+                        type="submit"
+                        className="w-full py-2 rounded-lg btn-3d btn-3d-sm btn-3d-slate text-xs font-bold cursor-pointer"
+                      >
+                        {isFacebookMode ? 'Save Facebook Link' : 'Save YouTube Link'}
+                      </button>
+                    </form>
+                    <input
+                      type="text"
+                      value={rtmpUrl}
+                      onChange={(e) => onChangeRtmpUrl(e.target.value)}
+                      placeholder={isFacebookMode ? DEFAULT_FACEBOOK_RTMP_URL : DEFAULT_YOUTUBE_RTMP_URL}
+                      className="w-full rounded-xl bg-[#121720] border border-white/15 px-3 py-2 text-[11px] font-mono text-white"
+                    />
+                    <input
+                      type="password"
+                      value={streamKey}
+                      onChange={(e) => onChangeStreamKey(e.target.value)}
+                      placeholder={isFacebookMode ? 'Facebook Stream Key (memory only)' : 'YouTube Stream Key (memory only)'}
+                      className="w-full rounded-xl bg-[#121720] border border-amber-400/40 px-3 py-2 text-[11px] font-mono text-white"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => (ytStatus === 'live' || ytStatus === 'connecting' ? stopYoutubeRelay() : void startYoutubeRelay())}
+                      className={`w-full py-2.5 rounded-xl text-xs font-black cursor-pointer btn-3d ${
+                        isFacebookMode ? 'btn-3d-facebook' : 'btn-3d-youtube'
+                      }`}
+                    >
+                      {ytStatus === 'live' || ytStatus === 'connecting'
+                        ? `Stop ${livePlatformName}`
+                        : `Go Live to ${isFacebookMode ? 'Facebook' : 'YouTube'}`}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={onToggleLive}
+                      className="w-full py-2 rounded-xl btn-3d btn-3d-sm btn-3d-gold text-xs font-black cursor-pointer"
+                    >
+                      {streamSession.isLive ? 'Live Badge: ON' : 'Turn Live Badge ON'}
+                    </button>
+                    {ytMessage && (
+                      <div className="rounded-lg bg-[#19212E] border border-white/10 p-2 text-[11px] text-[#FDE68A]">
+                        {ytMessage}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
             </div>
-          </div>
+          )}
 
-          <BroadcastGraphicOverlay graphic={activeGraphic} />
+          <BroadcastGraphicOverlay graphic={activeGraphic} imageUrl={activeEventImageUrl} />
         </div>
+      </div>
+
+      {/* CLEAN STUDIO UTILITY BAR (Sits BELOW video so camera screen stays 100% pure for viewers!) */}
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl bg-[#121720] border border-white/10 px-3 py-2">
+        <div className="flex items-center gap-1.5 flex-wrap">
+          <button
+            type="button"
+            onClick={() => (cameraActive ? stopCamera() : void startCamera())}
+            className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-extrabold cursor-pointer btn-3d btn-3d-sm ${
+              cameraActive
+                ? 'btn-3d-green'
+                : 'btn-3d-teal'
+            }`}
+          >
+            {cameraActive ? <CameraOff className="w-3.5 h-3.5" /> : <Camera className="w-3.5 h-3.5" />}
+            <span>
+              {cameraStarting
+                ? label('Opening...', 'खुल रहा है', lang)
+                : cameraActive
+                  ? label('Cam ON', 'कैमरा ON', lang)
+                  : label('Open Camera', 'कैमरा चालू', lang)}
+            </span>
+          </button>
+          <span className="px-2 py-1 rounded-lg bg-[#0A0D12] border border-white/10 text-[10px] font-mono-num font-bold text-[#94A3B8]">
+            16:9 · 1280×720
+          </span>
+          <button
+            type="button"
+            onClick={() => setSoundEnabled((s) => !s)}
+            className="inline-flex items-center gap-1 rounded-lg btn-3d btn-3d-sm btn-3d-slate px-2.5 py-1 text-[11px] font-bold cursor-pointer"
+          >
+            {soundEnabled ? <Volume2 className="w-3.5 h-3.5 text-[#4ADE80]" /> : <VolumeX className="w-3.5 h-3.5 text-[#94A3B8]" />}
+            <span>{soundEnabled ? 'Sound' : 'Muted'}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setCameraPinned((p) => !p)}
+            className="inline-flex items-center gap-1 rounded-lg btn-3d btn-3d-sm btn-3d-slate px-2.5 py-1 text-[11px] font-bold cursor-pointer"
+          >
+            {cameraPinned ? <Pin className="w-3.5 h-3.5 text-[#4ADE80]" /> : <PinOff className="w-3.5 h-3.5 text-[#94A3B8]" />}
+            <span>{cameraPinned ? 'Pinned' : 'Pin'}</span>
+          </button>
+        </div>
+
+        <button
+          type="button"
+          onClick={() => setShowPremiumModal(true)}
+          className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-[11px] font-extrabold cursor-pointer btn-3d btn-3d-sm ${
+            isPremium
+              ? 'btn-3d-green'
+              : 'btn-3d-gold'
+          }`}
+        >
+          <Crown className="w-3.5 h-3.5" />
+          <span>{isPremium ? 'Pro: Logo OFF' : 'Logo ON · Upgrade'}</span>
+        </button>
+      </div>
+
+      {/* EXTERNAL MIC, BACKGROUND AUDIO, CROWD SOUND & CUSTOM EVENT/BOWLER IMAGES */}
+      <AudioAndMediaStudio
+        lang={lang}
+        micDevices={micDevices}
+        selectedMicId={selectedMicId}
+        onSelectMic={(id) => void handleSelectMic(id)}
+        onRefreshMics={() => void refreshMicDevices(true)}
+        micMuted={micMuted}
+        onToggleMic={toggleMic}
+        micGain={micGain}
+        onChangeMicGain={setMicGain}
+        micLevel={micLevel}
+        bgTrackName={bgTrackName}
+        bgPlaying={bgPlaying}
+        bgLoop={bgLoop}
+        bgVolume={bgVolume}
+        onUploadBgAudio={handleUploadBgAudio}
+        onToggleBgPlay={handleToggleBgPlay}
+        onToggleBgLoop={() => setBgLoop((l) => !l)}
+        onChangeBgVolume={setBgVolume}
+        onClearBgAudio={handleClearBgAudio}
+        crowdEnabled={crowdEnabled}
+        crowdVolume={crowdVolume}
+        onToggleCrowd={handleToggleCrowd}
+        onChangeCrowdVolume={setCrowdVolume}
+        mediaAssets={mediaAssets}
+        currentBowlerId={currentBowler?.playerId}
+        currentBowlerName={currentBowler?.name}
+        mediaError={mediaError}
+        onUploadMediaSlot={(slot, file) => void handleUploadMediaSlot(slot, file)}
+        onRemoveMediaSlot={handleRemoveMediaSlot}
+        onUploadBowlerPhoto={(bid, file) => void handleUploadBowlerPhoto(bid, file)}
+        onRemoveBowlerPhoto={handleRemoveBowlerPhoto}
+        onPreviewSlot={handlePreviewSlot}
+        onShowBowlerCard={triggerBowlerIntroCard}
+      />
+
+      {/* 50 SCORECARD COLOR THEMES + BIG LETTER SIZE + POWERPLAY PHASE */}
+      <div className="rounded-2xl bg-[#121720] border border-white/10 p-3.5">
+        <ScorecardThemePicker
+          compact
+          selectedThemeId={streamSession.overlay.scorecardThemeId}
+          selectedSize={streamSession.overlay.scorecardSize}
+          powerplayLabel={streamSession.overlay.powerplayLabel ?? ''}
+          onSelectTheme={(id) => void onUpdateSession({ overlay: { scorecardThemeId: id } })}
+          onSelectSize={(sz) => void onUpdateSession({ overlay: { scorecardSize: sz } })}
+          onSelectPowerplay={(pp) => void onUpdateSession({ overlay: { powerplayLabel: pp } })}
+        />
       </div>
 
       {/* CAMERA ZOOM BAR (Optical + Digital Canvas Zoom · Pinch / Slider / Presets) */}
@@ -1267,7 +3137,7 @@ export const CameraBroadcastView: React.FC<CameraBroadcastViewProps> = ({
             aria-label="Zoom out"
             onClick={() => void applyZoom(zoom - 0.5)}
             disabled={zoom <= 1}
-            className="w-10 h-10 rounded-xl bg-[#19212E] border border-white/10 flex items-center justify-center text-white hover:bg-[#222C3C] cursor-pointer disabled:opacity-35 shrink-0"
+            className="w-10 h-10 rounded-xl btn-3d btn-3d-sm btn-3d-slate flex items-center justify-center cursor-pointer disabled:opacity-35 shrink-0"
           >
             <ZoomOut className="w-4 h-4" />
           </button>
@@ -1288,13 +3158,13 @@ export const CameraBroadcastView: React.FC<CameraBroadcastViewProps> = ({
             aria-label="Zoom in"
             onClick={() => void applyZoom(zoom + 0.5)}
             disabled={zoom >= maxZoom}
-            className="w-10 h-10 rounded-xl bg-[#19212E] border border-white/10 flex items-center justify-center text-white hover:bg-[#222C3C] cursor-pointer disabled:opacity-35 shrink-0"
+            className="w-10 h-10 rounded-xl btn-3d btn-3d-sm btn-3d-slate flex items-center justify-center cursor-pointer disabled:opacity-35 shrink-0"
           >
             <ZoomIn className="w-4 h-4" />
           </button>
         </div>
 
-        <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
+        <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
           {zoomPresets.map((preset) => {
             const active = Math.abs(zoom - preset) < 0.08;
             return (
@@ -1302,10 +3172,10 @@ export const CameraBroadcastView: React.FC<CameraBroadcastViewProps> = ({
                 key={preset}
                 type="button"
                 onClick={() => void applyZoom(preset)}
-                className={`flex-1 min-w-[48px] min-h-[36px] rounded-lg border text-xs font-mono-num font-bold transition-colors cursor-pointer whitespace-nowrap ${
+                className={`flex-1 min-w-[48px] min-h-[36px] rounded-lg text-xs font-mono-num font-bold cursor-pointer whitespace-nowrap btn-3d btn-3d-sm ${
                   active
-                    ? 'bg-[#16A34A] border-[#22C55E]/60 text-white'
-                    : 'bg-[#0A0D12] border-white/10 text-[#CBD5E1] hover:bg-[#19212E] hover:text-white'
+                    ? 'btn-3d-green'
+                    : 'btn-3d-dark'
                 }`}
               >
                 {preset}×
@@ -1316,30 +3186,52 @@ export const CameraBroadcastView: React.FC<CameraBroadcastViewProps> = ({
       </div>
 
       {cameraError && (
-        <div className="rounded-xl bg-[#F59E0B]/15 border border-[#F59E0B]/40 px-4 py-2.5 text-xs text-[#FDE68A]">
-          {cameraError}
+        <div className="rounded-xl bg-[#F59E0B]/15 border border-[#F59E0B]/40 px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs font-semibold text-[#FDE68A]">
+          <span>{cameraError}</span>
+          <button
+            type="button"
+            onClick={() => void startCamera()}
+            className="px-3 py-1.5 rounded-lg bg-[#16A34A] text-white text-xs font-bold cursor-pointer shrink-0"
+          >
+            {label('Retry Camera', 'फिर कोशिश करें', lang)}
+          </button>
         </div>
       )}
 
       {/* CAMERA & RECORDING CONTROLS */}
-      <div className="grid grid-cols-3 sm:grid-cols-6 gap-2">
+      <div className="grid grid-cols-4 sm:grid-cols-8 gap-2 pb-1">
         <button
           type="button"
           onClick={() => (cameraActive ? stopCamera() : startCamera())}
-          className={`flex flex-col sm:flex-row items-center justify-center gap-1.5 rounded-xl py-2.5 px-2 text-[11px] sm:text-xs font-bold border transition-colors cursor-pointer min-h-[48px] ${
+          className={`flex flex-col sm:flex-row items-center justify-center gap-1.5 rounded-xl py-2.5 px-2 text-[11px] sm:text-xs font-bold cursor-pointer min-h-[50px] btn-3d btn-3d-sm ${
             cameraActive
-              ? 'bg-[#19212E] border-white/15 text-white hover:bg-[#222C3C]'
-              : 'bg-[#16A34A] border-[#22C55E]/40 text-white hover:bg-[#15803D]'
+              ? 'btn-3d-slate'
+              : 'btn-3d-green'
           }`}
         >
           {cameraActive ? <CameraOff className="w-4 h-4 shrink-0" /> : <Camera className="w-4 h-4 shrink-0" />}
-          <span className="truncate">{cameraActive ? label('Stop', 'बंद', lang) : label('Camera', 'कैमरा', lang)}</span>
+          <span className="truncate">
+            {cameraStarting
+              ? label('Opening...', 'खुल रहा है', lang)
+              : cameraActive
+                ? label('Stop', 'बंद', lang)
+                : label('Camera', 'कैमरा', lang)}
+          </span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => void toggleFullscreenRotate()}
+          className="flex flex-col sm:flex-row items-center justify-center gap-1.5 rounded-xl py-2.5 px-2 text-[11px] sm:text-xs font-extrabold btn-3d btn-3d-sm btn-3d-gold cursor-pointer min-h-[50px]"
+        >
+          <RotateCw className="w-4 h-4 shrink-0" />
+          <span>{label('Rotate', 'रोटेट', lang)}</span>
         </button>
 
         <button
           type="button"
           onClick={flipCamera}
-          className="flex flex-col sm:flex-row items-center justify-center gap-1.5 rounded-xl py-2.5 px-2 text-[11px] sm:text-xs font-semibold bg-[#121720] border border-white/10 text-[#CBD5E1] hover:bg-[#19212E] hover:text-white cursor-pointer min-h-[48px]"
+          className="flex flex-col sm:flex-row items-center justify-center gap-1.5 rounded-xl py-2.5 px-2 text-[11px] sm:text-xs font-bold btn-3d btn-3d-sm btn-3d-blue cursor-pointer min-h-[50px]"
         >
           <SwitchCamera className="w-4 h-4 shrink-0" />
           <span>{label('Flip', 'पलटें', lang)}</span>
@@ -1348,29 +3240,31 @@ export const CameraBroadcastView: React.FC<CameraBroadcastViewProps> = ({
         <button
           type="button"
           onClick={toggleMic}
-          className="flex flex-col sm:flex-row items-center justify-center gap-1.5 rounded-xl py-2.5 px-2 text-[11px] sm:text-xs font-semibold bg-[#121720] border border-white/10 text-[#CBD5E1] hover:bg-[#19212E] hover:text-white cursor-pointer min-h-[48px]"
+          className={`flex flex-col sm:flex-row items-center justify-center gap-1.5 rounded-xl py-2.5 px-2 text-[11px] sm:text-xs font-bold btn-3d btn-3d-sm cursor-pointer min-h-[50px] ${
+            micMuted ? 'btn-3d-slate text-[#FCA5A5]' : 'btn-3d-teal'
+          }`}
         >
-          {micMuted ? <MicOff className="w-4 h-4 text-[#F87171] shrink-0" /> : <Mic className="w-4 h-4 text-[#4ADE80] shrink-0" />}
+          {micMuted ? <MicOff className="w-4 h-4 shrink-0" /> : <Mic className="w-4 h-4 shrink-0" />}
           <span>{micMuted ? label('Muted', 'म्यूट', lang) : label('Mic', 'माइक', lang)}</span>
         </button>
 
         <button
           type="button"
           onClick={() => (isRecording ? stopRecording() : startRecording())}
-          className={`flex flex-col sm:flex-row items-center justify-center gap-1.5 rounded-xl py-2.5 px-2 text-[11px] sm:text-xs font-bold border cursor-pointer min-h-[48px] ${
+          className={`flex flex-col sm:flex-row items-center justify-center gap-1.5 rounded-xl py-2.5 px-2 text-[11px] sm:text-xs font-bold btn-3d btn-3d-sm cursor-pointer min-h-[50px] ${
             isRecording
-              ? 'bg-[#DC2626] border-[#F87171]/50 text-white'
-              : 'bg-[#121720] border-white/10 text-white hover:bg-[#19212E]'
+              ? 'btn-3d-red'
+              : 'btn-3d-orange'
           }`}
         >
-          {isRecording ? <Square className="w-4 h-4 shrink-0" /> : <CircleDot className="w-4 h-4 text-[#F87171] shrink-0" />}
+          {isRecording ? <Square className="w-4 h-4 shrink-0" /> : <CircleDot className="w-4 h-4 shrink-0" />}
           <span>{isRecording ? label('Stop Rec', 'रोकें', lang) : label('Record', 'रिकॉर्ड', lang)}</span>
         </button>
 
         <button
           type="button"
           onClick={openInstantReplay}
-          className="flex flex-col sm:flex-row items-center justify-center gap-1.5 rounded-xl py-2.5 px-2 text-[11px] sm:text-xs font-semibold bg-[#121720] border border-white/10 text-[#FDE68A] hover:bg-[#19212E] cursor-pointer min-h-[48px]"
+          className="flex flex-col sm:flex-row items-center justify-center gap-1.5 rounded-xl py-2.5 px-2 text-[11px] sm:text-xs font-bold btn-3d btn-3d-sm btn-3d-indigo cursor-pointer min-h-[50px]"
         >
           <RotateCcw className="w-4 h-4 shrink-0" />
           <span>{label('Replay', 'रीप्ले', lang)}</span>
@@ -1378,42 +3272,114 @@ export const CameraBroadcastView: React.FC<CameraBroadcastViewProps> = ({
 
         <button
           type="button"
-          onClick={() => (ytStatus === 'live' ? stopYoutubeRelay() : setShowYoutubePanel((v) => !v))}
-          className={`flex flex-col sm:flex-row items-center justify-center gap-1.5 rounded-xl py-2.5 px-2 text-[11px] sm:text-xs font-bold border cursor-pointer min-h-[48px] ${
-            ytStatus === 'live' || streamSession.isLive
-              ? 'bg-[#DC2626] border-[#F87171]/60 text-white'
-              : 'bg-[#FF0000]/15 border-[#FF0000]/45 text-[#FCA5A5] hover:bg-[#FF0000]/25'
-          }`}
+          onClick={() => {
+            if (ytStatus === 'live' && !isFacebookMode) {
+              stopYoutubeRelay();
+              return;
+            }
+            if (!isFacebookMode && showYoutubePanel) {
+              setShowYoutubePanel(false);
+            } else {
+              switchLivePlatform('youtube');
+              setShowYoutubePanel(true);
+            }
+          }}
+          className="flex flex-col sm:flex-row items-center justify-center gap-1 rounded-xl py-2.5 px-1.5 text-[10px] sm:text-xs font-black btn-3d btn-3d-sm btn-3d-youtube cursor-pointer min-h-[50px]"
         >
           <Youtube className="w-4 h-4 shrink-0" />
-          <span>{ytStatus === 'live' ? label('Stop YT', 'रोकें YT', lang) : label('YouTube', 'यूट्यूब', lang)}</span>
+          <span className="truncate">{ytStatus === 'live' && !isFacebookMode ? label('Stop YT', 'रोकें', lang) : label('YouTube', 'यूट्यूब', lang)}</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => {
+            if (ytStatus === 'live' && isFacebookMode) {
+              stopYoutubeRelay();
+              return;
+            }
+            if (isFacebookMode && showYoutubePanel) {
+              setShowYoutubePanel(false);
+            } else {
+              switchLivePlatform('facebook');
+              setShowYoutubePanel(true);
+            }
+          }}
+          className="flex flex-col sm:flex-row items-center justify-center gap-1 rounded-xl py-2.5 px-1.5 text-[10px] sm:text-xs font-black btn-3d btn-3d-sm btn-3d-facebook cursor-pointer min-h-[50px]"
+        >
+          <Facebook className="w-4 h-4 shrink-0" />
+          <span className="truncate">{ytStatus === 'live' && isFacebookMode ? label('Stop FB', 'रोकें', lang) : label('Facebook', 'फेसबुक', lang)}</span>
         </button>
       </div>
 
-      {/* EXPANDABLE YOUTUBE LIVE CONNECT & DIRECT RTMP BROADCAST PANEL */}
+      {/* EXPANDABLE YOUTUBE & FACEBOOK LIVE CONNECT & DIRECT RTMP BROADCAST PANEL */}
       {(showYoutubePanel || ytStatus === 'live' || ytStatus === 'connecting') && (
-        <div className="rounded-2xl bg-[#121720] border border-[#EF4444]/40 p-4 space-y-3">
-          <div className="flex items-center justify-between gap-2">
+        <div
+          className={`rounded-2xl bg-[#121720] border p-4 space-y-3 ${
+            isFacebookMode ? 'border-[#1877F2]/50' : 'border-[#EF4444]/40'
+          }`}
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2 text-sm font-bold text-white">
-              <Youtube className="w-4 h-4 text-[#EF4444]" />
-              <span>{label('YouTube Live Connect', 'YouTube लाइव कनेक्ट करें', lang)}</span>
+              {isFacebookMode ? (
+                <Facebook className="w-4 h-4 text-[#1877F2]" />
+              ) : (
+                <Youtube className="w-4 h-4 text-[#EF4444]" />
+              )}
+              <span>
+                {isFacebookMode
+                  ? label('Facebook Live Connect', 'Facebook लाइव कनेक्ट करें', lang)
+                  : label('YouTube Live Connect', 'YouTube लाइव कनेक्ट करें', lang)}
+              </span>
             </div>
-            <button
-              type="button"
-              onClick={() => setShowYoutubePanel(false)}
-              className="p-1 text-[#8E9AAF] hover:text-white cursor-pointer"
-            >
-              <X className="w-4 h-4" />
-            </button>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => switchLivePlatform('youtube')}
+                className={`px-2.5 py-1 rounded-lg text-[11px] font-bold cursor-pointer inline-flex items-center gap-1 btn-3d btn-3d-sm ${
+                  !isFacebookMode
+                    ? 'btn-3d-youtube'
+                    : 'btn-3d-dark text-[#FCA5A5]'
+                }`}
+              >
+                <Youtube className="w-3.5 h-3.5" />
+                <span>YouTube</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => switchLivePlatform('facebook')}
+                className={`px-2.5 py-1 rounded-lg text-[11px] font-bold cursor-pointer inline-flex items-center gap-1 btn-3d btn-3d-sm ${
+                  isFacebookMode
+                    ? 'btn-3d-facebook'
+                    : 'btn-3d-dark text-[#93C5FD]'
+                }`}
+              >
+                <Facebook className="w-3.5 h-3.5" />
+                <span>Facebook</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowYoutubePanel(false)}
+                className="p-1 text-[#8E9AAF] hover:text-white cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
           </div>
 
-          <form onSubmit={handleSaveYoutubeLink} className="flex flex-col sm:flex-row gap-2">
+          <form
+            onSubmit={isFacebookMode ? handleSaveFacebookLink : handleSaveYoutubeLink}
+            className="flex flex-col sm:flex-row gap-2"
+          >
             <input
               type="url"
-              value={ytInput}
-              onChange={(e) => setYtInput(e.target.value)}
-              placeholder="https://youtube.com/live/... or https://youtube.com/@YourChannel"
-              className="flex-1 rounded-xl bg-[#0A0D12] border border-white/12 px-3 py-2 text-sm text-white placeholder-[#64748B]"
+              value={isFacebookMode ? fbInput : ytInput}
+              onChange={(e) => (isFacebookMode ? setFbInput(e.target.value) : setYtInput(e.target.value))}
+              placeholder={
+                isFacebookMode
+                  ? 'https://facebook.com/YourPage/live or fb.watch/...'
+                  : 'https://youtube.com/live/... or https://youtube.com/@YourChannel'
+              }
+              className="flex-1 min-w-0 rounded-xl bg-[#0A0D12] border border-white/12 px-3 py-2 text-sm text-white placeholder-[#64748B]"
             />
             <button
               type="submit"
@@ -1428,16 +3394,58 @@ export const CameraBroadcastView: React.FC<CameraBroadcastViewProps> = ({
               type="text"
               value={rtmpUrl}
               onChange={(e) => onChangeRtmpUrl(e.target.value)}
-              placeholder="rtmps://a.rtmp.youtube.com/live2"
+              placeholder={isFacebookMode ? DEFAULT_FACEBOOK_RTMP_URL : DEFAULT_YOUTUBE_RTMP_URL}
               className="rounded-xl bg-[#0A0D12] border border-white/12 px-3 py-2 text-xs font-mono text-white placeholder-[#64748B]"
             />
             <input
               type="password"
               value={streamKey}
               onChange={(e) => onChangeStreamKey(e.target.value)}
-              placeholder={label('YouTube Stream Key (memory only)', 'YouTube Stream Key डालें', lang)}
+              placeholder={
+                isFacebookMode
+                  ? label('Facebook Stream Key (memory only)', 'Facebook Stream Key डालें', lang)
+                  : label('YouTube Stream Key (memory only)', 'YouTube Stream Key डालें', lang)
+              }
               className="rounded-xl bg-[#0A0D12] border border-amber-400/35 px-3 py-2 text-xs font-mono text-white placeholder-[#64748B]"
             />
+          </div>
+
+          {standaloneMode && (
+            <input
+              type="url"
+              value={relayServerUrl}
+              onChange={(e) => setRelayServerUrl(e.target.value)}
+              placeholder="Optional Web Server Relay URL for APK (e.g. wss://your-app.run.app)"
+              className="w-full rounded-xl bg-[#0A0D12] border border-white/12 px-3 py-2 text-xs font-mono text-white placeholder-[#64748B]"
+            />
+          )}
+
+          {/* Live Connection Readiness Checklist */}
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 text-[10px] font-bold">
+            <div className={`rounded-lg px-2 py-1.5 border ${cameraActive ? 'bg-[#14532D]/40 border-[#22C55E]/40 text-[#86EFAC]' : 'bg-[#0A0D12] border-white/10 text-[#94A3B8]'}`}>
+              {cameraActive ? '✓ Camera ON' : '○ Camera Preview'}
+            </div>
+            <div
+              className={`rounded-lg px-2 py-1.5 border ${
+                (isFacebookMode ? streamSession.facebookUrl : streamSession.youtubeUrl)
+                  ? 'bg-[#14532D]/40 border-[#22C55E]/40 text-[#86EFAC]'
+                  : 'bg-[#0A0D12] border-white/10 text-[#94A3B8]'
+              }`}
+            >
+              {isFacebookMode
+                ? streamSession.facebookUrl
+                  ? '✓ FB Link Saved'
+                  : '○ Paste FB Link'
+                : streamSession.youtubeUrl
+                  ? '✓ YT Link Saved'
+                  : '○ Paste YT Link'}
+            </div>
+            <div className={`rounded-lg px-2 py-1.5 border ${streamKey.trim() ? 'bg-[#14532D]/40 border-[#22C55E]/40 text-[#86EFAC]' : 'bg-[#0A0D12] border-white/10 text-[#94A3B8]'}`}>
+              {streamKey.trim() ? '✓ Stream Key Set' : '○ Stream Key'}
+            </div>
+            <div className={`rounded-lg px-2 py-1.5 border ${!standaloneMode || relayServerUrl.trim() ? 'bg-[#14532D]/40 border-[#22C55E]/40 text-[#86EFAC]' : 'bg-[#F59E0B]/15 border-[#F59E0B]/40 text-[#FDE68A]'}`}>
+              {!standaloneMode || relayServerUrl.trim() ? '✓ Relay Ready' : '! Needs Server'}
+            </div>
           </div>
 
           {ytMessage && (
@@ -1454,40 +3462,56 @@ export const CameraBroadcastView: React.FC<CameraBroadcastViewProps> = ({
             </div>
           )}
 
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2 pt-0.5">
             {ytStatus === 'live' || ytStatus === 'connecting' ? (
               <button
                 type="button"
                 onClick={stopYoutubeRelay}
-                className="flex-1 py-2.5 px-4 rounded-xl bg-[#DC2626] hover:bg-[#B91C1C] text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer min-h-[44px]"
+                className="flex-1 py-2.5 px-4 rounded-xl btn-3d btn-3d-red text-xs font-extrabold inline-flex items-center justify-center gap-1.5 cursor-pointer min-h-[44px]"
               >
                 <Square className="w-3.5 h-3.5" />
-                <span>{label('Stop YouTube Live', 'YouTube लाइव रोकें', lang)}</span>
+                <span>
+                  {isFacebookMode
+                    ? label('Stop Facebook Live', 'Facebook लाइव रोकें', lang)
+                    : label('Stop YouTube Live', 'YouTube लाइव रोकें', lang)}
+                </span>
               </button>
             ) : (
               <button
                 type="button"
                 onClick={startYoutubeRelay}
-                className="flex-1 py-2.5 px-4 rounded-xl bg-[#DC2626] hover:bg-[#B91C1C] text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer min-h-[44px]"
+                className={`flex-1 py-2.5 px-4 rounded-xl text-xs font-extrabold inline-flex items-center justify-center gap-1.5 cursor-pointer min-h-[44px] btn-3d ${
+                  isFacebookMode ? 'btn-3d-facebook' : 'btn-3d-youtube'
+                }`}
               >
                 <Radio className="w-3.5 h-3.5" />
-                <span>{label('Go Live to YouTube', 'YouTube पर लाइव शुरू करें', lang)}</span>
+                <span>
+                  {isFacebookMode
+                    ? label('Go Live to Facebook', 'Facebook पर लाइव शुरू करें', lang)
+                    : label('Go Live to YouTube', 'YouTube पर लाइव शुरू करें', lang)}
+                </span>
               </button>
             )}
             <button
               type="button"
               onClick={onToggleLive}
-              className="py-2.5 px-4 rounded-xl bg-[#F59E0B] hover:bg-[#D97706] text-[#0A0D12] text-xs font-bold cursor-pointer min-h-[44px]"
+              className="py-2.5 px-4 rounded-xl btn-3d btn-3d-gold text-xs font-extrabold cursor-pointer min-h-[44px]"
             >
               {streamSession.isLive ? label('End Score Link', 'स्कोर लिंक बंद', lang) : label('Live Score Badge', 'लाइव बैज ON', lang)}
             </button>
           </div>
           <p className="text-[11px] text-[#8E9AAF] leading-relaxed">
-            {label(
-              'Stream Key stays in memory only (never saved to disk). You can get it in YouTube Studio → Go Live → Stream Key.',
-              'आपकी Stream Key कहीं सेव नहीं होती (सिर्फ़ मेमोरी में रहती है)। YouTube Studio → Go Live से अपनी Key कॉपी करें।',
-              lang
-            )}
+            {isFacebookMode
+              ? label(
+                  'Stream Key stays in memory only (never saved). Even if mic is off, silent audio is auto-added so Facebook accepts the stream. Get key at Facebook Live Producer → Use Stream Key.',
+                  'Stream Key कहीं सेव नहीं होती (सिर्फ़ मेमोरी में)। माइक बंद होने पर भी Facebook ऑडियो अपने-आप जुड़ जाता है। Key: Facebook Live Producer → Use Stream Key।',
+                  lang
+                )
+              : label(
+                  'Stream Key stays in memory only (never saved). Even if mic is off, silent audio is auto-added so YouTube accepts the stream. Get key at YouTube Studio → Go Live → Stream Key.',
+                  'Stream Key कहीं सेव नहीं होती (सिर्फ़ मेमोरी में)। माइक बंद होने पर भी YouTube ऑडियो अपने-आप जुड़ जाता है। Key: YouTube Studio → Go Live → Stream Key।',
+                  lang
+                )}
           </p>
         </div>
       )}
@@ -1745,27 +3769,35 @@ export const CameraBroadcastView: React.FC<CameraBroadcastViewProps> = ({
           <div className="text-[11px] font-semibold text-[#8E9AAF]">
             {label('Runs / Numbers (0–10)', 'रन / गिनती (0 से 10)', lang)}
           </div>
-          <div className="grid grid-cols-4 sm:grid-cols-6 gap-2">
+          <div className="grid grid-cols-4 sm:grid-cols-6 gap-2.5">
             {[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map((num) => {
               const sub = RUN_SUB_HI[num];
               const tone =
                 num === 4
-                  ? 'bg-[#14532D] hover:bg-[#166534] border-[#22C55E]/50 text-white'
+                  ? 'btn-3d btn-3d-green'
                   : num === 6
-                    ? 'bg-[#B45309] hover:bg-[#D97706] border-[#FBBF24]/50 text-white'
-                    : 'bg-[#19212E] hover:bg-[#222C3C] border-white/10 text-white';
+                    ? 'btn-3d btn-3d-gold'
+                    : num === 1 || num === 7
+                      ? 'btn-3d btn-3d-blue'
+                      : num === 2 || num === 8
+                        ? 'btn-3d btn-3d-teal'
+                        : num === 3 || num === 9
+                          ? 'btn-3d btn-3d-orange'
+                          : num === 5 || num === 10
+                            ? 'btn-3d btn-3d-indigo'
+                            : 'btn-3d btn-3d-slate';
               return (
                 <button
                   key={num}
                   type="button"
                   disabled={busy || summary.isInningsComplete}
                   onClick={() => handleRunTap(num)}
-                  className={`rounded-xl border py-2.5 px-1 flex flex-col items-center justify-center transition-transform active:scale-95 cursor-pointer min-h-[58px] disabled:opacity-45 ${tone}`}
+                  className={`rounded-xl py-2.5 px-1 flex flex-col items-center justify-center cursor-pointer min-h-[60px] disabled:opacity-45 ${tone}`}
                 >
-                  <span className="font-display text-3xl font-bold leading-none font-mono-num">
+                  <span className="font-display text-3xl font-black leading-none font-mono-num">
                     {num}
                   </span>
-                  <span className="text-[10px] opacity-85 mt-0.5 truncate max-w-full">
+                  <span className="text-[10px] opacity-90 font-bold mt-0.5 truncate max-w-full">
                     {lang === 'en' ? sub.en : lang === 'hi' ? sub.hi : `${sub.hi}`}
                   </span>
                 </button>
@@ -1775,10 +3807,10 @@ export const CameraBroadcastView: React.FC<CameraBroadcastViewProps> = ({
               type="button"
               disabled={busy || summary.isInningsComplete}
               onClick={() => openWicketModal('Caught')}
-              className="rounded-xl border border-[#F87171]/60 bg-[#DC2626] hover:bg-[#B91C1C] text-white py-2.5 px-1 flex flex-col items-center justify-center active:scale-95 cursor-pointer min-h-[58px] disabled:opacity-45"
+              className="rounded-xl btn-3d btn-3d-red py-2.5 px-1 flex flex-col items-center justify-center cursor-pointer min-h-[60px] disabled:opacity-45"
             >
-              <span className="font-display text-2xl font-bold leading-none">OUT</span>
-              <span className="text-[10px] mt-0.5">{label('Wicket', 'विकेट', lang)}</span>
+              <span className="font-display text-2xl font-black leading-none">OUT</span>
+              <span className="text-[10px] font-bold mt-0.5">{label('Wicket', 'विकेट', lang)}</span>
             </button>
           </div>
 
@@ -1797,7 +3829,7 @@ export const CameraBroadcastView: React.FC<CameraBroadcastViewProps> = ({
             <button
               type="submit"
               disabled={busy || summary.isInningsComplete || customRunsInput.trim() === ''}
-              className="px-4 py-2.5 rounded-xl bg-[#16A34A] text-white text-xs font-bold cursor-pointer disabled:opacity-40 min-h-[44px]"
+              className="px-4 py-2.5 rounded-xl btn-3d btn-3d-sm btn-3d-green text-xs font-extrabold cursor-pointer disabled:opacity-40 min-h-[44px]"
             >
               {label('Add Run', 'रन जोड़ें', lang)}
             </button>
@@ -1814,14 +3846,14 @@ export const CameraBroadcastView: React.FC<CameraBroadcastViewProps> = ({
                 type="button"
                 disabled={busy || summary.isInningsComplete}
                 onClick={() => setSelectedExtra(active ? null : ext.code)}
-                className={`rounded-xl border py-2.5 px-1 flex flex-col items-center justify-center cursor-pointer min-h-[50px] disabled:opacity-45 ${
+                className={`rounded-xl py-2.5 px-1 flex flex-col items-center justify-center cursor-pointer min-h-[52px] disabled:opacity-45 btn-3d btn-3d-sm ${
                   active
-                    ? 'bg-[#F59E0B] text-[#0A0D12] border-[#FDE68A]'
-                    : 'bg-[#0A0D12] text-[#CBD5E1] border-white/10 hover:bg-[#19212E]'
+                    ? 'btn-3d-gold'
+                    : 'btn-3d-indigo'
                 }`}
               >
-                <span className="text-sm font-bold font-mono-num">{ext.code}</span>
-                <span className="text-[10px] opacity-85 text-center leading-tight">
+                <span className="text-sm font-black font-mono-num">{ext.code}</span>
+                <span className="text-[10px] opacity-90 font-semibold text-center leading-tight">
                   {label(ext.en, ext.hi, lang)}
                 </span>
               </button>
@@ -1834,14 +3866,14 @@ export const CameraBroadcastView: React.FC<CameraBroadcastViewProps> = ({
           <div className="text-[11px] font-semibold text-[#F87171]">
             {label('Dismissal / Wicket Keywords', 'आउट / विकेट के प्रकार', lang)}
           </div>
-          <div className="grid grid-cols-3 sm:grid-cols-6 gap-1.5">
+          <div className="grid grid-cols-3 sm:grid-cols-6 gap-2">
             {WICKET_TYPES_BI.map((wt) => (
               <button
                 key={wt.value}
                 type="button"
                 disabled={busy || summary.isInningsComplete}
                 onClick={() => openWicketModal(wt.value)}
-                className="rounded-xl bg-[#7F1D1D]/45 hover:bg-[#DC2626] border border-[#F87171]/35 py-2.5 px-1.5 text-[11px] font-bold text-white cursor-pointer min-h-[44px] disabled:opacity-45 leading-tight"
+                className="rounded-xl btn-3d btn-3d-sm btn-3d-red py-2.5 px-1.5 text-[11px] font-extrabold cursor-pointer min-h-[44px] disabled:opacity-45 leading-tight"
               >
                 {label(wt.en, wt.hi, lang)}
               </button>
@@ -1921,6 +3953,60 @@ export const CameraBroadcastView: React.FC<CameraBroadcastViewProps> = ({
               <span className="truncate">{label('Partner', 'साझेदारी', lang)}</span>
             </button>
           )}
+        </div>
+
+        {/* LIVE CRICKET MATCH MOMENT GRAPHICS (DRS, 3rd Umpire, Hat-Trick, Super Over, Rain, Powerplay, Projected) */}
+        <div className="pt-2.5 border-t border-white/10 space-y-2">
+          <div className="text-[11px] font-semibold text-[#94A3B8]">
+            {label('Match Broadcast Moments (1-Tap TV Highlights)', 'लाइव मैच पल (1-टैप टीवी हाइलाइट)', lang)}
+          </div>
+          <div className="flex flex-wrap gap-1.5">
+            {([
+              { type: 'SIX', headline: 'SIX!', sub: label('MASSIVE MAXIMUM!', 'शानदार छक्का!', lang), accent: 'amber' },
+              { type: 'FOUR', headline: 'FOUR!', sub: label('CRACKING BOUNDARY!', 'लाजवाब चौका!', lang), accent: 'pitch' },
+              { type: 'WICKET', headline: 'WICKET!', sub: label('BIG BREAKTHROUGH!', 'बड़ा विकेट!', lang), accent: 'crimson' },
+              { type: 'HAT_TRICK', headline: 'HAT-TRICK!', sub: label('3 IN 3 BALLS?', 'हैट-ट्रिक बॉल!', lang), accent: 'crimson' },
+              { type: 'DRS_REVIEW', headline: 'DRS REVIEW', sub: label('PLAYER REVIEW', 'अंपायर रिव्यू', lang), accent: 'slate' },
+              { type: 'THIRD_UMPIRE', headline: '3RD UMPIRE', sub: label('DECISION PENDING', 'तीसरा अंपायर', lang), accent: 'amber' },
+              { type: 'FREE_HIT', headline: 'FREE HIT', sub: label('NEXT BALL FREE HIT', 'अगली बॉल फ्री हिट', lang), accent: 'amber' },
+              { type: 'POWERPLAY', headline: 'POWERPLAY', sub: label('FIELD RESTRICTIONS', 'पावरप्ले शुरू', lang), accent: 'pitch' },
+              { type: 'SUPER_OVER', headline: 'SUPER OVER', sub: label('MATCH TIED DECIDER', 'सुपर ओवर', lang), accent: 'crimson' },
+              { type: 'RAIN_DELAY', headline: 'RAIN DELAY', sub: label('PLAY STOPPED', 'बारिश से रुका', lang), accent: 'slate' },
+              { type: 'DRINKS', headline: 'DRINKS BREAK', sub: match.title, accent: 'slate' },
+              { type: 'TIMEOUT', headline: 'TIMEOUT', sub: label('STRATEGIC TIMEOUT', 'टाइमआउट', lang), accent: 'amber' },
+              {
+                type: 'MILESTONE',
+                headline: `PROJ ${Math.round(summary.runRate * (inn?.maxOvers ?? match.oversPerInnings))}`,
+                sub: label(`AT CRR ${summary.runRate.toFixed(2)}`, `अनुमानित स्कोर`, lang),
+                accent: 'pitch',
+              },
+            ] as const).map((item) => (
+              <button
+                key={item.headline}
+                type="button"
+                onClick={() =>
+                  void onTriggerGraphic({
+                    type: item.type,
+                    headline: item.headline,
+                    subline: item.sub,
+                    meta: `${battingTeam?.shortName ?? ''} ${summary.totalRuns}/${summary.wickets} (${summary.oversDisplay})`,
+                    accent: item.accent,
+                  })
+                }
+                className={`px-2.5 py-1.5 rounded-lg border text-[11px] font-bold cursor-pointer whitespace-nowrap min-h-[34px] ${
+                  item.accent === 'crimson'
+                    ? 'bg-[#7F1D1D]/55 border-[#F87171]/40 text-white hover:bg-[#DC2626]'
+                    : item.accent === 'amber'
+                      ? 'bg-[#B45309]/40 border-[#FBBF24]/45 text-[#FEF08A] hover:bg-[#D97706] hover:text-[#0A0D12]'
+                      : item.accent === 'pitch'
+                        ? 'bg-[#14532D]/50 border-[#22C55E]/40 text-[#86EFAC] hover:bg-[#16A34A] hover:text-white'
+                        : 'bg-[#19212E] border-white/15 text-[#CBD5E1] hover:bg-[#222C3C] hover:text-white'
+                }`}
+              >
+                {item.headline}
+              </button>
+            ))}
+          </div>
         </div>
 
         {/* LIVE TV BROADCAST KEYWORDS + KEYBOARD CUSTOM TEXT COMPOSER (100% Editable) */}
@@ -2117,7 +4203,7 @@ export const CameraBroadcastView: React.FC<CameraBroadcastViewProps> = ({
 
       {/* WICKET MODAL (Full Setup matching Score section) */}
       {showWicketSheet && (
-        <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/75 backdrop-blur-sm">
+        <div className="fixed inset-0 z-[80] flex items-end sm:items-center justify-center bg-black/75 backdrop-blur-sm">
           <div className="w-full sm:max-w-md rounded-t-3xl sm:rounded-2xl bg-[#121720] border border-white/10 p-5 space-y-4 max-h-[90vh] overflow-y-auto">
             <div className="flex items-center justify-between">
               <h3 className="font-display text-2xl font-bold text-[#F87171]">
@@ -2242,7 +4328,7 @@ export const CameraBroadcastView: React.FC<CameraBroadcastViewProps> = ({
 
       {/* BOWLER PICKER */}
       {showBowlerSheet && (
-        <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/75 backdrop-blur-sm">
+        <div className="fixed inset-0 z-[80] flex items-end sm:items-center justify-center bg-black/75 backdrop-blur-sm">
           <div className="w-full sm:max-w-md rounded-t-3xl sm:rounded-2xl bg-[#121720] border border-white/10 p-5 space-y-3 max-h-[80vh] overflow-y-auto">
             <div className="flex items-center justify-between">
               <h3 className="font-display text-2xl font-bold text-white">
@@ -2336,7 +4422,7 @@ export const CameraBroadcastView: React.FC<CameraBroadcastViewProps> = ({
 
       {/* BATTER PICKER */}
       {showBatterSheet && (
-        <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/75 backdrop-blur-sm">
+        <div className="fixed inset-0 z-[80] flex items-end sm:items-center justify-center bg-black/75 backdrop-blur-sm">
           <div className="w-full sm:max-w-md rounded-t-3xl sm:rounded-2xl bg-[#121720] border border-white/10 p-5 space-y-3 max-h-[85vh] overflow-y-auto">
             <div className="flex items-center justify-between">
               <h3 className="font-display text-2xl font-bold text-white">
@@ -2474,7 +4560,7 @@ export const CameraBroadcastView: React.FC<CameraBroadcastViewProps> = ({
 
       {/* EDIT BALL MODAL */}
       {editingBall && (
-        <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/75 backdrop-blur-sm">
+        <div className="fixed inset-0 z-[80] flex items-end sm:items-center justify-center bg-black/75 backdrop-blur-sm">
           <div className="w-full sm:max-w-sm rounded-t-3xl sm:rounded-2xl bg-[#121720] border border-white/10 p-5 space-y-4">
             <div className="flex items-center justify-between">
               <h3 className="font-display text-2xl font-bold text-white">
@@ -2570,7 +4656,7 @@ export const CameraBroadcastView: React.FC<CameraBroadcastViewProps> = ({
 
       {/* EDIT MATCH INFO MODAL (inside Camera view too) */}
       {showMatchEdit && (
-        <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/75 backdrop-blur-sm">
+        <div className="fixed inset-0 z-[80] flex items-end sm:items-center justify-center bg-black/75 backdrop-blur-sm">
           <form
             onSubmit={saveMatchEdit}
             className="w-full sm:max-w-sm rounded-t-3xl sm:rounded-2xl bg-[#121720] border border-white/10 p-5 space-y-3.5"
@@ -2631,7 +4717,7 @@ export const CameraBroadcastView: React.FC<CameraBroadcastViewProps> = ({
 
       {/* INSTANT REPLAY MODAL */}
       {replayUrl && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 backdrop-blur-sm p-4">
+        <div className="fixed inset-0 z-[80] flex items-center justify-center bg-black/85 backdrop-blur-sm p-4">
           <div className="w-full max-w-2xl rounded-2xl bg-[#121720] border border-white/15 overflow-hidden shadow-2xl">
             <div className="px-5 py-3 border-b border-white/10 flex items-center justify-between">
               <div className="flex items-center gap-2">
@@ -2708,6 +4794,13 @@ export const CameraBroadcastView: React.FC<CameraBroadcastViewProps> = ({
           </div>
         </div>
       )}
+      <PremiumPlanModal
+        open={showPremiumModal}
+        isPremium={isPremium}
+        onClose={() => setShowPremiumModal(false)}
+        onActivatePreview={() => setPremiumPlan(true)}
+        onSwitchToFree={() => setPremiumPlan(false)}
+      />
     </div>
   );
 };

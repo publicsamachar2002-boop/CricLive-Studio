@@ -20,16 +20,197 @@
 @layer base {
   html,
   body {
-    background-color: #0a0d12;
-    color: #f4f6f9;
+    background-color: #090c12;
+    background-image:
+      radial-gradient(ellipse 90% 42% at 50% -10%, rgba(28, 43, 72, 0.42) 0%, rgba(9, 12, 18, 0) 70%);
+    background-attachment: fixed;
+    color: #f3f5f8;
     font-family: var(--font-sans);
+    text-rendering: optimizeLegibility;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
     overflow-x: clip;
   }
 
-  button {
+  h1,
+  h2,
+  h3 {
+    text-wrap: balance;
+  }
+
+  button,
+  a,
+  input,
+  select,
+  textarea {
     touch-action: manipulation;
   }
+
+  button:focus-visible,
+  a:focus-visible,
+  input:focus-visible,
+  select:focus-visible,
+  textarea:focus-visible {
+    outline: 2px solid rgba(245, 183, 66, 0.72);
+    outline-offset: 2px;
+  }
+
+  button:active:not(:disabled) {
+    transform: translateY(0.5px);
+  }
 }
+
+.studio-card {
+  background-color: #10151e;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  box-shadow: 0 10px 30px -18px rgba(0, 0, 0, 0.85);
+}
+
+.studio-inset {
+  background-color: #0a0e15;
+  border: 1px solid rgba(255, 255, 255, 0.07);
+}
+
+/* Tactile 3D Broadcast-Console Keycap Buttons (hardware switcher bevel + push-down press) */
+.btn-3d {
+  --btn-lip: #0c1220;
+  --btn-glow: rgba(0, 0, 0, 0.55);
+  position: relative;
+  border-width: 1px;
+  border-style: solid;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.30),
+    inset 0 -1px 0 rgba(0, 0, 0, 0.25),
+    0 4px 0 var(--btn-lip),
+    0 8px 16px -6px var(--btn-glow);
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.45);
+  transition: transform 100ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 100ms ease, filter 120ms ease;
+}
+
+.btn-3d:hover:not(:disabled) {
+  filter: brightness(1.09);
+}
+
+.btn-3d:active:not(:disabled) {
+  transform: translateY(3px);
+  box-shadow:
+    inset 0 2px 3px rgba(0, 0, 0, 0.32),
+    0 1px 0 var(--btn-lip),
+    0 3px 8px -3px rgba(0, 0, 0, 0.65);
+}
+
+.btn-3d:disabled {
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.14),
+    0 2px 0 var(--btn-lip);
+}
+
+/* Compact 3D bevel for small tabs, chips, extras, flags, and zoom pills */
+.btn-3d-sm {
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.24),
+    inset 0 -1px 0 rgba(0, 0, 0, 0.22),
+    0 3px 0 var(--btn-lip),
+    0 5px 10px -5px var(--btn-glow);
+}
+
+.btn-3d-sm:active:not(:disabled) {
+  transform: translateY(2px);
+  box-shadow:
+    inset 0 1px 2px rgba(0, 0, 0, 0.3),
+    0 1px 0 var(--btn-lip),
+    0 2px 5px -2px rgba(0, 0, 0, 0.6);
+}
+
+.btn-3d-slate {
+  --btn-lip: #111827;
+  --btn-glow: rgba(15, 23, 42, 0.72);
+  background: linear-gradient(180deg, #334155 0%, #1e293b 62%, #172030 100%);
+  border-color: rgba(148, 163, 184, 0.38);
+  color: #f8fafc;
+}
+
+.btn-3d-dark {
+  --btn-lip: #05080f;
+  --btn-glow: rgba(0, 0, 0, 0.7);
+  background: linear-gradient(180deg, #1f293b 0%, #131b29 68%, #0e1420 100%);
+  border-color: rgba(255, 255, 255, 0.14);
+  color: #e2e8f0;
+}
+
+.btn-3d-green {
+  --btn-lip: #0c4f26;
+  --btn-glow: rgba(22, 163, 74, 0.42);
+  background: linear-gradient(180deg, #2ee573 0%, #16a34a 58%, #10803a 100%);
+  border-color: rgba(134, 239, 172, 0.55);
+  color: #ffffff;
+}
+
+.btn-3d-gold {
+  --btn-lip: #8a4b06;
+  --btn-glow: rgba(245, 158, 11, 0.42);
+  background: linear-gradient(180deg, #ffd166 0%, #f59e0b 60%, #d97706 100%);
+  border-color: rgba(254, 240, 138, 0.7);
+  color: #0b0f17;
+  text-shadow: 0 1px 0 rgba(255, 255, 255, 0.35);
+}
+
+.btn-3d-red {
+  --btn-lip: #7a1010;
+  --btn-glow: rgba(220, 38, 38, 0.45);
+  background: linear-gradient(180deg, #ff4d4d 0%, #dc2626 60%, #b31919 100%);
+  border-color: rgba(252, 165, 165, 0.55);
+  color: #ffffff;
+}
+
+.btn-3d-youtube {
+  --btn-lip: #6e0000;
+  --btn-glow: rgba(255, 0, 0, 0.48);
+  background: linear-gradient(180deg, #ff3333 0%, #e11d1d 55%, #b50000 100%);
+  border-color: rgba(255, 150, 150, 0.62);
+  color: #ffffff;
+}
+
+.btn-3d-facebook {
+  --btn-lip: #0b3c85;
+  --btn-glow: rgba(24, 119, 242, 0.5);
+  background: linear-gradient(180deg, #429dff 0%, #1877f2 58%, #105bc2 100%);
+  border-color: rgba(147, 197, 253, 0.62);
+  color: #ffffff;
+}
+
+.btn-3d-blue {
+  --btn-lip: #0c4169;
+  --btn-glow: rgba(2, 132, 199, 0.45);
+  background: linear-gradient(180deg, #38bdf8 0%, #0284c7 60%, #0369a1 100%);
+  border-color: rgba(125, 211, 252, 0.6);
+  color: #ffffff;
+}
+
+.btn-3d-indigo {
+  --btn-lip: #2b216b;
+  --btn-glow: rgba(99, 102, 241, 0.4);
+  background: linear-gradient(180deg, #818cf8 0%, #4f46e5 62%, #3f36c4 100%);
+  border-color: rgba(165, 180, 252, 0.55);
+  color: #ffffff;
+}
+
+.btn-3d-orange {
+  --btn-lip: #7c2d0c;
+  --btn-glow: rgba(234, 88, 12, 0.42);
+  background: linear-gradient(180deg, #fb923c 0%, #ea580c 60%, #c2410c 100%);
+  border-color: rgba(253, 186, 116, 0.6);
+  color: #ffffff;
+}
+
+.btn-3d-teal {
+  --btn-lip: #0f4c52;
+  --btn-glow: rgba(20, 184, 166, 0.4);
+  background: linear-gradient(180deg, #2dd4bf 0%, #0d9488 60%, #0f766e 100%);
+  border-color: rgba(153, 246, 228, 0.55);
+  color: #ffffff;
+}
+
 
 .font-display {
   font-family: var(--font-display);
@@ -74,9 +255,13 @@ textarea {
 @keyframes broadcast-slam {
   0% {
     opacity: 0;
-    transform: translateY(14px) scale(0.92);
+    transform: translateY(18px) scale(0.82);
   }
-  14% {
+  12% {
+    opacity: 1;
+    transform: translateY(0) scale(1.04);
+  }
+  20% {
     opacity: 1;
     transform: translateY(0) scale(1);
   }
@@ -86,18 +271,53 @@ textarea {
   }
   100% {
     opacity: 0;
-    transform: translateY(-8px) scale(0.98);
+    transform: translateY(-10px) scale(0.96);
   }
 }
 
 .animate-broadcast-slam {
-  animation: broadcast-slam 3.2s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+  animation: broadcast-slam 3.4s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+@keyframes six-burst-ring {
+  0% {
+    opacity: 0.9;
+    transform: scale(0.45);
+  }
+  70% {
+    opacity: 0.4;
+    transform: scale(1.65);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(2.0);
+  }
+}
+
+.animate-six-burst {
+  animation: six-burst-ring 1.1s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+@keyframes flash-wash {
+  0% {
+    opacity: 0;
+  }
+  15% {
+    opacity: 0.55;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+
+.animate-flash-wash {
+  animation: flash-wash 1.1s ease-out forwards;
 }
 
 @keyframes slide-in-lower-third {
   0% {
     opacity: 0;
-    transform: translateX(-18px);
+    transform: translateX(-22px);
   }
   100% {
     opacity: 1;
@@ -122,10 +342,84 @@ textarea {
   animation: live-pulse 1.4s ease-in-out infinite;
 }
 
+@keyframes score-pop {
+  0% {
+    transform: scale(1);
+    filter: brightness(1);
+  }
+  28% {
+    transform: scale(1.16);
+    filter: brightness(1.32);
+  }
+  65% {
+    transform: scale(0.97);
+    filter: brightness(1.08);
+  }
+  100% {
+    transform: scale(1);
+    filter: brightness(1);
+  }
+}
+
+.animate-score-pop {
+  display: inline-block;
+  animation: score-pop 520ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@keyframes ball-pop {
+  0% {
+    opacity: 0;
+    transform: scale(0.45) translateY(8px);
+  }
+  65% {
+    opacity: 1;
+    transform: scale(1.12) translateY(-1px);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+}
+
+.animate-ball-pop {
+  animation: ball-pop 380ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@keyframes broadcast-shimmer {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(220%);
+  }
+}
+
+.animate-broadcast-shimmer {
+  animation: broadcast-shimmer 2.8s linear infinite;
+}
+
+.score-text-crisp {
+  text-shadow: 0 2px 6px rgba(0, 0, 0, 0.9), 0 0 1px rgba(0, 0, 0, 0.95);
+}
+
+/* Compact chrome on rotated phones in landscape */
+@media (orientation: landscape) and (max-height: 520px) {
+  .landscape-compact-header {
+    min-height: 46px;
+    padding-top: 0.25rem;
+    padding-bottom: 0.25rem;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .animate-broadcast-slam,
+  .animate-six-burst,
+  .animate-flash-wash,
   .animate-lower-third,
-  .animate-live-pulse {
+  .animate-live-pulse,
+  .animate-score-pop,
+  .animate-ball-pop,
+  .animate-broadcast-shimmer {
     animation: none;
   }
 }

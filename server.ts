@@ -7,7 +7,8 @@ import { spawn, type ChildProcessWithoutNullStreams } from 'child_process';
 import { fileURLToPath } from 'url';
 import dotenv from 'dotenv';
 import { WebSocketServer, WebSocket } from 'ws';
-import { parseYouTubeUrl } from './src/shared/youtube.ts';
+import { GoogleGenAI } from '@google/genai';
+import { parseFacebookUrl, parseYouTubeUrl } from './src/shared/youtube.ts';
 import type {
   AuthUser,
   BallEvent,
@@ -39,6 +40,19 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const PORT = Number(process.env.PORT) || 3000;
+
+// Shared server-side Gemini clients (API key injected via GEMINI_API_KEY env var)
+const ai = new GoogleGenAI({
+  apiKey: process.env.GEMINI_API_KEY,
+  httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+});
+
+// Audio TTS requires apiVersion: "v1beta"
+const audioAi = new GoogleGenAI({
+  apiKey: process.env.GEMINI_API_KEY,
+  apiVersion: 'v1beta',
+  httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+});
 const DATA_DIR = path.resolve(__dirname, 'data');
 const DB_FILE = path.resolve(DATA_DIR, 'criclive-store.json');
 const USERS_FILE = path.resolve(DATA_DIR, 'b24-users.json');
@@ -249,6 +263,9 @@ const ALLOWED_RTMP_HOSTS = new Set<string>([
   'a.rtmp.youtube.com',
   'b.rtmp.youtube.com',
   'x.rtmp.youtube.com',
+  'a.rtmps.youtube.com',
+  'b.rtmps.youtube.com',
+  'x.rtmps.youtube.com',
   'live-api-s.facebook.com',
   ...(process.env.ALLOWED_RTMP_HOSTS
     ? process.env.ALLOWED_RTMP_HOSTS.split(',').map((h) => h.trim().toLowerCase()).filter(Boolean)
@@ -259,9 +276,11 @@ function buildValidatedRtmpTarget(rtmpUrlRaw: unknown, streamKeyRaw: unknown): s
   if (typeof rtmpUrlRaw !== 'string' || typeof streamKeyRaw !== 'string') return null;
   const key = streamKeyRaw.trim();
   if (!/^[A-Za-z0-9._-]{4,120}$/.test(key)) return null;
+  let cleanedUrl = rtmpUrlRaw.trim();
+  if (!cleanedUrl) cleanedUrl = 'rtmps://a.rtmp.youtube.com/live2';
   let parsed: URL;
   try {
-    parsed = new URL(rtmpUrlRaw.trim());
+    parsed = new URL(cleanedUrl);
   } catch {
     return null;
   }
@@ -270,7 +289,8 @@ function buildValidatedRtmpTarget(rtmpUrlRaw: unknown, streamKeyRaw: unknown): s
   if (!ALLOWED_RTMP_HOSTS.has(host)) return null;
   const basePath = parsed.pathname.replace(/\/+$/, '');
   const portPart = parsed.port ? `:${parsed.port}` : '';
-  return `${parsed.protocol}//${host}${portPart}${basePath}/${key}`;
+  const queryPart = parsed.searchParams.get('backup') === '1' ? '?backup=1' : '';
+  return `${parsed.protocol}//${host}${portPart}${basePath}/${key}${queryPart}`;
 }
 
 server.on('upgrade', (request, socket, head) => {
@@ -328,6 +348,7 @@ rtmpWss.on('connection', (ws) => {
           matchId?: string;
           rtmpUrl?: string;
           streamKey?: string;
+          hasAudio?: boolean;
         };
         if (msg.type === 'start') {
           if (started) return;
@@ -341,56 +362,96 @@ rtmpWss.on('connection', (ws) => {
             ws.send(
               JSON.stringify({
                 type: 'error',
-                message: 'Invalid RTMP server or stream key. Use YouTube Live (rtmps://a.rtmp.youtube.com/live2) and a valid stream key.',
+                message:
+                  'Invalid RTMP server or stream key. For YouTube use rtmps://a.rtmp.youtube.com/live2 — for Facebook use rtmps://live-api-s.facebook.com:443/rtmp/ with your exact Stream Key.',
               })
             );
             return;
           }
+          const isFacebookTarget = target.includes('live-api-s.facebook.com');
+          const targetPlatformLabel = isFacebookTarget ? 'Facebook Live' : target.includes('youtube.com') ? 'YouTube Live' : 'RTMP Live';
           activeMatchId = matchId;
           const session = ensureStreamSession(matchId);
           session.rtmpStatus = 'connecting';
           session.rtmpError = undefined;
           session.rtmpConfigured = true;
           broadcastToRoom(matchId, 'stream:status', session);
+          if (ws.readyState === WebSocket.OPEN) {
+            ws.send(JSON.stringify({ type: 'connecting', message: `Connecting to ${targetPlatformLabel} ingest server...` }));
+          }
+
+          const hasAudio = Boolean(msg.hasAudio);
+          const ffmpegArgs = [
+            '-loglevel', 'info',
+            '-fflags', '+genpts+nobuffer',
+            '-analyzeduration', '1000000',
+            '-probesize', '1000000',
+            '-i', 'pipe:0',
+            ...(hasAudio
+              ? []
+              : [
+                  '-f', 'lavfi',
+                  '-i', 'anullsrc=channel_layout=stereo:sample_rate=44100',
+                  '-map', '0:v:0',
+                  '-map', '1:a:0',
+                ]),
+            '-c:v', 'libx264',
+            '-preset', 'veryfast',
+            '-tune', 'zerolatency',
+            '-r', '30',
+            '-g', '60',
+            '-keyint_min', '60',
+            '-sc_threshold', '0',
+            '-b:v', '2500k',
+            '-maxrate', '2500k',
+            '-bufsize', '5000k',
+            '-pix_fmt', 'yuv420p',
+            '-c:a', 'aac',
+            '-b:a', '128k',
+            '-ar', '44100',
+            '-ac', '2',
+            '-flvflags', 'no_duration_filesize',
+            '-f', 'flv',
+            target,
+          ];
 
           // Spawn FFmpeg directly without shell interpolation
-          const proc = spawn(
-            'ffmpeg',
-            [
-              '-loglevel', 'warning',
-              '-fflags', 'nobuffer',
-              '-i', 'pipe:0',
-              '-c:v', 'libx264',
-              '-preset', 'veryfast',
-              '-tune', 'zerolatency',
-              '-b:v', '2500k',
-              '-maxrate', '2500k',
-              '-bufsize', '5000k',
-              '-pix_fmt', 'yuv420p',
-              '-g', '60',
-              '-c:a', 'aac',
-              '-b:a', '128k',
-              '-ar', '44100',
-              '-f', 'flv',
-              target,
-            ],
-            { shell: false }
-          );
+          const proc = spawn('ffmpeg', ffmpegArgs, { shell: false });
 
           ffmpegProc = proc;
           started = true;
 
-          // Mark live once FFmpeg stays open and receives initial packets
           let announcedLive = false;
           let stderrTail = '';
-
           const rawKey = typeof msg.streamKey === 'string' ? msg.streamKey.trim() : '';
+
+          const markLiveIfConnected = () => {
+            if (announcedLive || ffmpegProc !== proc) return;
+            announcedLive = true;
+            session.isLive = true;
+            session.rtmpStatus = 'live';
+            session.startedAt = new Date().toISOString();
+            activeRtmpRelays.set(matchId, {
+              platform: session.platform,
+              hasKey: true,
+              connectedAt: session.startedAt,
+            });
+            broadcastToRoom(matchId, 'stream:status', session);
+            if (ws.readyState === WebSocket.OPEN) {
+              ws.send(JSON.stringify({ type: 'status', status: 'live', message: `Connected! Streaming LIVE to ${targetPlatformLabel}.` }));
+            }
+          };
+
           proc.stderr.on('data', (chunk: Buffer) => {
             const text = chunk.toString('utf8');
             const redacted = rawKey
               ? text.split(rawKey).join('***')
               : text;
-            stderrTail = (stderrTail + redacted.replace(/\/(live2|rtmp)\/[^\s'"]+/g, '/$1/***')).slice(-240);
+            const clean = redacted.replace(/\/(live2|rtmp)\/[^\s'"]+/g, '/$1/***');
+            stderrTail = (stderrTail + clean).slice(-360);
+            if (clean.includes('Output #0') || clean.includes('frame=')) {
+              markLiveIfConnected();
+            }
           });
 
           proc.on('error', () => {
@@ -405,10 +466,16 @@ rtmpWss.on('connection', (ws) => {
               ffmpegProc = null;
               started = false;
               const failed = code !== 0 && code !== null;
+              let friendlyError = 'YouTube closed the connection. Verify your Stream Key in YouTube Studio → Go Live.';
+              if (/connection refused|timed out|network|unreachable|reset by peer/i.test(stderrTail)) {
+                friendlyError = 'Could not reach YouTube RTMP server from this host network. Check internet/firewall or use a dedicated RTMP relay server.';
+              } else if (/invalid|rejected|403|401|bad/i.test(stderrTail)) {
+                friendlyError = 'YouTube rejected the Stream Key. Copy a fresh Stream Key from YouTube Studio → Go Live.';
+              }
               if (activeMatchId) {
                 const s = ensureStreamSession(activeMatchId);
                 s.rtmpStatus = failed ? 'error' : 'idle';
-                s.rtmpError = failed ? 'Stream relay ended — verify your YouTube stream key and network.' : undefined;
+                s.rtmpError = failed ? friendlyError : undefined;
                 if (failed) {
                   s.isLive = false;
                   s.startedAt = undefined;
@@ -419,28 +486,12 @@ rtmpWss.on('connection', (ws) => {
                 ws.send(
                   JSON.stringify({
                     type: failed ? 'error' : 'stopped',
-                    message: failed
-                      ? stderrTail.trim() || 'YouTube closed the RTMP connection. Verify your stream key.'
-                      : 'Stream stopped.',
+                    message: failed ? friendlyError : 'Stream stopped.',
                   })
                 );
               }
             }
           });
-
-          session.isLive = true;
-          session.startedAt = new Date().toISOString();
-          activeRtmpRelays.set(matchId, {
-            platform: session.platform,
-            hasKey: true,
-            connectedAt: session.startedAt,
-          });
-          if (!announcedLive) {
-            announcedLive = true;
-            session.rtmpStatus = 'live';
-            broadcastToRoom(matchId, 'stream:status', session);
-            ws.send(JSON.stringify({ type: 'status', status: 'live', message: 'Streaming live to YouTube RTMP!' }));
-          }
         } else if (msg.type === 'stop') {
           stopRelay('idle');
           if (ws.readyState === WebSocket.OPEN) {
@@ -599,6 +650,7 @@ app.post('/api/teams', (req, res) => {
   const shortName = rawShort || name.slice(0, 3).toUpperCase();
   const accentColor = sanitizeColor(req.body?.accentColor, '#16A34A');
   const city = sanitizeText(req.body?.city, 40);
+  const flag = sanitizeText(req.body?.flag, 8).toUpperCase();
   const allowedRoles: PlayerRole[] = ['Batter', 'Bowler', 'All-Rounder', 'Wicketkeeper'];
 
   const rawPlayers = Array.isArray(req.body?.players) ? req.body.players : [];
@@ -622,6 +674,7 @@ app.post('/api/teams', (req, res) => {
     name,
     shortName,
     accentColor,
+    flag: flag || undefined,
     city: city || undefined,
     players,
     createdAt: new Date().toISOString(),
@@ -641,6 +694,7 @@ app.put('/api/teams/:id', (req, res) => {
   if (req.body?.name) team.name = sanitizeText(req.body.name, 50) || team.name;
   if (req.body?.shortName) team.shortName = sanitizeText(req.body.shortName, 4).toUpperCase() || team.shortName;
   if (req.body?.accentColor) team.accentColor = sanitizeColor(req.body.accentColor, team.accentColor);
+  if (req.body?.flag !== undefined) team.flag = sanitizeText(req.body.flag, 8).toUpperCase() || undefined;
   if (req.body?.city !== undefined) team.city = sanitizeText(req.body.city, 40) || undefined;
 
   if (Array.isArray(req.body?.players)) {
@@ -1322,6 +1376,14 @@ app.post('/api/stream/session', (req, res) => {
       session.youtubeUrl = undefined;
     }
   }
+  if (req.body?.facebookUrl !== undefined) {
+    if (typeof req.body.facebookUrl === 'string' && req.body.facebookUrl.trim()) {
+      const parsedFb = parseFacebookUrl(req.body.facebookUrl);
+      session.facebookUrl = parsedFb?.cleanUrl;
+    } else {
+      session.facebookUrl = undefined;
+    }
+  }
   if (req.body?.overlay && typeof req.body.overlay === 'object') {
     const ov = req.body.overlay as Partial<StreamOverlaySettings>;
     session.overlay = {
@@ -1333,6 +1395,18 @@ app.post('/api/stream/session', (req, res) => {
         ov.lowerThirdTheme && ['obsidian', 'pitch', 'classic'].includes(ov.lowerThirdTheme)
           ? ov.lowerThirdTheme
           : session.overlay.lowerThirdTheme,
+      scorecardThemeId:
+        typeof ov.scorecardThemeId === 'string' && /^[a-z0-9-]{2,40}$/.test(ov.scorecardThemeId)
+          ? ov.scorecardThemeId
+          : session.overlay.scorecardThemeId,
+      scorecardSize:
+        ov.scorecardSize && ['md', 'lg', 'xl'].includes(ov.scorecardSize)
+          ? ov.scorecardSize
+          : session.overlay.scorecardSize,
+      powerplayLabel:
+        ov.powerplayLabel !== undefined
+          ? sanitizeText(ov.powerplayLabel, 16) || undefined
+          : session.overlay.powerplayLabel,
     };
   }
 
@@ -1456,6 +1530,228 @@ app.delete('/api/auth/account', (req, res) => {
     if (sess.userId === auth.user.id) sessions.delete(tok);
   }
   res.json({ ok: true });
+});
+
+// ---------------------------------------------------------------------------
+// Live AI Cricket Commentary + Instant Natural Voice (Gemini Interactions API)
+// ---------------------------------------------------------------------------
+interface CommentaryLine {
+  speaker: string;
+  text: string;
+}
+
+app.post('/api/ai/commentary', async (req, res) => {
+  if (!process.env.GEMINI_API_KEY) {
+    res.status(503).json({
+      error: 'GEMINI_API_KEY is not configured on the server yet. Add it in Settings > Secrets.',
+    });
+    return;
+  }
+
+  const body = (req.body ?? {}) as {
+    language?: 'hindi' | 'hinglish' | 'english';
+    style?: 'single' | 'duo';
+    skipTts?: boolean;
+    eventSummary?: string;
+    note?: string;
+    context?: {
+      matchTitle?: string;
+      format?: string;
+      battingTeam?: string;
+      bowlingTeam?: string;
+      score?: string;
+      overs?: string;
+      runRate?: string;
+      target?: number;
+      requiredRuns?: number;
+      remainingBalls?: number;
+      requiredRunRate?: string;
+      partnership?: string;
+      striker?: string;
+      nonStriker?: string;
+      bowler?: string;
+      isBigMoment?: boolean;
+      recentBalls?: string;
+    };
+  };
+
+  const language: 'hindi' | 'hinglish' | 'english' =
+    body.language === 'hindi' || body.language === 'english' ? body.language : 'hinglish';
+  const style: 'single' | 'duo' = body.style === 'single' ? 'single' : 'duo';
+  const skipTts = Boolean(body.skipTts);
+  const eventSummary = String(body.eventSummary ?? 'Live ball update').slice(0, 220);
+  const note = String(body.note ?? '').trim().slice(0, 180);
+  const ctx = body.context ?? {};
+
+  const langInstruction =
+    language === 'hindi'
+      ? 'Write natural, energetic live TV cricket commentary in clean Devanagari Hindi (हिन्दी). Keep cricket terms easy to hear aloud.'
+      : language === 'english'
+        ? 'Write natural, energetic live TV cricket commentary in crisp broadcast English.'
+        : 'Write natural, energetic live TV cricket commentary in authentic Indian Hinglish (Roman script, conversational like live TV commentary — e.g., "Shaandaar shot! Seedha boundary ke bahar!").';
+
+  const styleInstruction =
+    style === 'duo'
+      ? 'Return exactly 2 short punchy lines alternating between two commentators: "Vikram" (play-by-play lead, high energy) and "Kabir" (analyst, quick tactical insight on pressure, required run rate, partnership, or bowler). Each line must be 1 short sentence (max 18 words) so spoken audio feels fast and live.'
+      : 'Return exactly 1 energetic commentator line with speaker "Vikram" (1–2 crisp sentences, max 28 words total) capturing the shot/event and live match situation.';
+
+  const contextLines = [
+    ctx.matchTitle ? `Match: ${ctx.matchTitle} (${ctx.format ?? 'T20'})` : '',
+    ctx.battingTeam || ctx.bowlingTeam ? `Teams: ${ctx.battingTeam ?? 'Batting'} vs ${ctx.bowlingTeam ?? 'Bowling'}` : '',
+    ctx.score ? `Score: ${ctx.score} in ${ctx.overs ?? '0.0'} ov (CRR: ${ctx.runRate ?? '0.00'})` : '',
+    ctx.target !== undefined
+      ? `Chase: Target ${ctx.target}, need ${ctx.requiredRuns ?? 0} off ${ctx.remainingBalls ?? 0} balls (RRR: ${ctx.requiredRunRate ?? '—'})`
+      : '',
+    ctx.partnership ? `Partnership: ${ctx.partnership}` : '',
+    ctx.striker ? `Striker: ${ctx.striker}` : '',
+    ctx.nonStriker ? `Non-striker: ${ctx.nonStriker}` : '',
+    ctx.bowler ? `Bowler: ${ctx.bowler}` : '',
+    ctx.recentBalls ? `Recent balls: ${ctx.recentBalls}` : '',
+    `Latest Event: ${eventSummary}`,
+    note ? `Scorer Note: ${note}` : '',
+  ]
+    .filter(Boolean)
+    .join('\n');
+
+  try {
+    // 1. Generate match-aware commentary script quickly with gemini-helium
+    const textInteraction = await ai.interactions.create({
+      model: 'gemini-helium',
+      system_instruction: `${langInstruction} ${styleInstruction} Never mention AI or markdown or stage directions.`,
+      input: contextLines,
+      generation_config: { thinking_level: 'minimal' },
+      response_format: {
+        type: 'text',
+        mime_type: 'application/json',
+        schema: {
+          type: 'object',
+          properties: {
+            lines: {
+              type: 'array',
+              items: {
+                type: 'object',
+                properties: {
+                  speaker: { type: 'string' },
+                  text: { type: 'string' },
+                },
+                required: ['speaker', 'text'],
+              },
+            },
+          },
+          required: ['lines'],
+        },
+      },
+      store: false,
+    });
+
+    const rawJson = textInteraction.output_text?.trim() ?? '{}';
+    let parsedLines: CommentaryLine[] = [];
+    try {
+      const parsed = JSON.parse(rawJson) as { lines?: CommentaryLine[] };
+      if (Array.isArray(parsed.lines)) {
+        parsedLines = parsed.lines
+          .filter((l) => l && typeof l.text === 'string' && l.text.trim().length > 0)
+          .slice(0, style === 'duo' ? 2 : 1)
+          .map((l, idx) => ({
+            speaker: style === 'duo' ? (idx === 0 ? 'Vikram' : 'Kabir') : 'Vikram',
+            text: l.text.trim().slice(0, 260),
+          }));
+      }
+    } catch {
+      // Fallback if JSON wrapper had extra whitespace
+      if (rawJson.length > 0 && !rawJson.startsWith('{')) {
+        parsedLines = [{ speaker: 'Vikram', text: rawJson.slice(0, 220) }];
+      }
+    }
+
+    if (parsedLines.length === 0) {
+      res.status(502).json({ error: 'Commentary model returned an empty response.' });
+      return;
+    }
+
+    const combinedText = parsedLines.map((l) => (style === 'duo' ? `${l.speaker}: ${l.text}` : l.text)).join(' ');
+    const excited = Boolean(ctx.isBigMoment) || /six|four|wicket|out|lbw|caught|छक्का|चौका|आउट|विकेट/i.test(eventSummary);
+
+    // 2. Synthesize natural broadcast voice audio (WAV 24kHz mono) via Gemini 3.8 TTS unless skipTts is set
+    let audioBase64: string | null = null;
+    let audioError: string | null = null;
+    if (!skipTts) try {
+      if (style === 'duo' && parsedLines.length >= 2) {
+        const ttsInteraction = await audioAi.interactions.create({
+          model: 'gemini-3.8-flash-tts',
+          input: parsedLines.map((line, idx) => ({
+            type: 'text' as const,
+            text: `${line.speaker}: ${line.text}`,
+            annotations: [
+              {
+                type: 'speech_metadata' as const,
+                speaker: line.speaker,
+                style:
+                  idx === 0
+                    ? excited
+                      ? 'Excited, dramatic live cricket TV play-by-play commentator'
+                      : 'Energetic, crisp live cricket TV commentator'
+                    : 'Calm, sharp cricket expert analyst responding live',
+              },
+            ],
+          })),
+          response_format: { type: 'audio' },
+          generation_config: {
+            speech_config: {
+              speakers: [
+                { speaker: 'Vikram', voice: 'Puck' },
+                { speaker: 'Kabir', voice: 'Kore' },
+              ],
+            },
+          },
+          store: false,
+        });
+        audioBase64 = ttsInteraction.output_audio?.data ?? null;
+      } else {
+        const ttsInteraction = await audioAi.interactions.create({
+          model: 'gemini-3.8-flash-lite-tts',
+          input: [
+            {
+              type: 'text' as const,
+              text: parsedLines.map((l) => l.text).join(' '),
+              annotations: [
+                {
+                  type: 'speech_metadata' as const,
+                  style: excited
+                    ? 'Excited, high-energy live cricket stadium commentator'
+                    : 'Clear, enthusiastic live cricket TV commentator',
+                },
+              ],
+            },
+          ],
+          response_format: { type: 'audio' },
+          generation_config: {
+            speech_config: [{ voice: 'Puck' }],
+          },
+          store: false,
+        });
+        audioBase64 = ttsInteraction.output_audio?.data ?? null;
+      }
+    } catch (ttsErr) {
+      const msg = ttsErr instanceof Error ? ttsErr.message : 'Voice generation failed';
+      console.warn('AI commentary TTS warning:', msg);
+      audioError = msg;
+    }
+
+    res.json({
+      lines: parsedLines,
+      text: combinedText,
+      audioBase64,
+      audioMimeType: audioBase64 ? 'audio/wav' : null,
+      audioError,
+      language,
+      style,
+    });
+  } catch (err) {
+    const message = err instanceof Error ? err.message : 'AI commentary request failed';
+    console.error('AI commentary error:', message);
+    res.status(502).json({ error: message });
+  }
 });
 
 // ---------------------------------------------------------------------------
