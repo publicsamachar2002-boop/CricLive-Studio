@@ -42,8 +42,15 @@ jobs:
           distribution: 'temurin'
           java-version: '21'
 
-      - name: Setup Android SDK
-        uses: android-actions/setup-android@v3
+      - name: Configure pre-installed Android SDK
+        run: |
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "Node: $(node -v) | NPM: $(npm -v)"
+          echo "Java: $(java -version 2>&1 | head -n 1)"
+          echo "SDK_ROOT=$SDK_ROOT (exists: $(test -d "$SDK_ROOT" && echo yes || echo no))"
+          ls -la "$SDK_ROOT/platforms" 2>/dev/null || true
 
       - name: Install npm dependencies
         run: npm install --no-audit --no-fund --legacy-peer-deps
@@ -65,15 +72,31 @@ jobs:
           BUILD_NUM: ${{ steps.meta.outputs.build_num }}
         run: node scripts/prepare-android.mjs
 
-      - name: Ensure matching Android SDK platform & licenses
+      - name: Accept SDK licenses & install matching Android platform
         run: |
-          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
           COMPILE_SDK="${{ steps.android_prep.outputs.compile_sdk || '37' }}"
-          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
-          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
-          echo "Ensuring Android SDK platform android-${COMPILE_SDK} and platform-tools..."
-          yes | sdkmanager --licenses >/dev/null 2>&1 || true
-          sdkmanager "platform-tools" "platforms;android-${COMPILE_SDK}" || true
+          SDKMANAGER=""
+          for candidate in \
+            "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
+            "$ANDROID_HOME/cmdline-tools/bin/sdkmanager" \
+            "$(command -v sdkmanager 2>/dev/null || true)"; do
+            if [ -n "$candidate" ] && [ -x "$candidate" ]; then
+              SDKMANAGER="$candidate"
+              break
+            fi
+          done
+          if [ -n "$SDKMANAGER" ]; then
+            echo "Using sdkmanager: $SDKMANAGER"
+            yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
+            if [ ! -d "$ANDROID_HOME/platforms/android-${COMPILE_SDK}" ]; then
+              echo "Installing platforms;android-${COMPILE_SDK}..."
+              yes | "$SDKMANAGER" "platform-tools" "platforms;android-${COMPILE_SDK}" || true
+            else
+              echo "platforms;android-${COMPILE_SDK} is already installed."
+            fi
+          else
+            echo "sdkmanager not found; continuing with pre-installed Android SDK at $ANDROID_HOME"
+          fi
 
       - name: Build installable Android APK (debug-signed)
         working-directory: android
