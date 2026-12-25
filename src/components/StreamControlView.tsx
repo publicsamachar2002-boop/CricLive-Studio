@@ -2,15 +2,23 @@ import React, { useEffect, useState } from 'react';
 import {
   Check,
   Copy,
+  Download,
   ExternalLink,
   Eye,
   Facebook,
   Radio,
   Send,
+  Share2,
   Sliders,
   Tv,
   Youtube,
 } from 'lucide-react';
+import {
+  getLiveMatchShareUrl,
+  getPublicShareBaseUrl,
+  PUBLIC_APK_DOWNLOAD_URL,
+  shareLinkNativeOrCopy,
+} from '../shared/shareLinks.ts';
 import {
   DEFAULT_FACEBOOK_RTMP_URL,
   DEFAULT_YOUTUBE_RTMP_URL,
@@ -77,6 +85,8 @@ export const StreamControlView: React.FC<StreamControlViewProps> = ({
   onNavigateTab,
 }) => {
   const [copied, setCopied] = useState(false);
+  const [appCopied, setAppCopied] = useState(false);
+  const [apkCopied, setApkCopied] = useState(false);
   const [elapsedSec, setElapsedSec] = useState(0);
   const [destLabel, setDestLabel] = useState(streamSession.destinationLabel);
   const [ytInput, setYtInput] = useState(streamSession.youtubeUrl ?? '');
@@ -110,15 +120,42 @@ export const StreamControlView: React.FC<StreamControlViewProps> = ({
     return () => window.clearInterval(id);
   }, [streamSession.isLive, streamSession.startedAt]);
 
-  const liveShareUrl = `${window.location.origin}/?live=${encodeURIComponent(match.id)}`;
+  const publicAppUrl = getPublicShareBaseUrl();
+  const liveShareUrl = getLiveMatchShareUrl(match.id);
 
   const copyLink = async () => {
-    try {
-      await navigator.clipboard.writeText(liveShareUrl);
+    const result = await shareLinkNativeOrCopy({
+      title: `Breaking 24 Sports · ${match.title}`,
+      text: `Watch live score for ${match.title}:`,
+      url: liveShareUrl,
+    });
+    if (result === 'copied') {
       setCopied(true);
       window.setTimeout(() => setCopied(false), 1800);
-    } catch {
-      setCopied(false);
+    }
+  };
+
+  const shareAppLink = async () => {
+    const result = await shareLinkNativeOrCopy({
+      title: 'Breaking 24 Sports — Live Cricket Scoring & Streaming',
+      text: 'Try Breaking 24 Sports for live cricket scoring, camera streaming & instant commentary:',
+      url: publicAppUrl,
+    });
+    if (result === 'copied') {
+      setAppCopied(true);
+      window.setTimeout(() => setAppCopied(false), 1800);
+    }
+  };
+
+  const shareApkLink = async () => {
+    const result = await shareLinkNativeOrCopy({
+      title: 'Download Breaking 24 Sports Android APK',
+      text: 'Install the official Breaking 24 Sports Android app directly:',
+      url: PUBLIC_APK_DOWNLOAD_URL,
+    });
+    if (result === 'copied') {
+      setApkCopied(true);
+      window.setTimeout(() => setApkCopied(false), 1800);
     }
   };
 
@@ -228,17 +265,17 @@ export const StreamControlView: React.FC<StreamControlViewProps> = ({
             <button
               type="button"
               onClick={copyLink}
-              className="px-3.5 py-2.5 rounded-xl bg-[#19212E] border border-white/10 text-xs font-semibold text-white hover:bg-[#222C3C] inline-flex items-center gap-1.5 cursor-pointer shrink-0 min-h-[42px]"
+              className="px-3.5 py-2.5 rounded-xl btn-3d btn-3d-sm btn-3d-green text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer shrink-0 min-h-[42px]"
             >
-              {copied ? <Check className="w-4 h-4 text-[#4ADE80]" /> : <Copy className="w-4 h-4" />}
-              <span>{copied ? 'Copied' : 'Copy'}</span>
+              {copied ? <Check className="w-4 h-4" /> : <Share2 className="w-4 h-4" />}
+              <span>{copied ? 'Copied' : 'Share'}</span>
             </button>
           </div>
           <div className="flex flex-wrap gap-2">
             <button
               type="button"
               onClick={onOpenViewer}
-              className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-[#19212E] border border-white/10 text-xs font-semibold text-white hover:bg-[#222C3C] cursor-pointer min-h-[44px]"
+              className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl btn-3d btn-3d-sm btn-3d-slate text-xs font-bold cursor-pointer min-h-[44px]"
             >
               <Tv className="w-4 h-4 text-[#4ADE80]" />
               <span>Preview Live Viewer</span>
@@ -247,11 +284,39 @@ export const StreamControlView: React.FC<StreamControlViewProps> = ({
               href={liveShareUrl}
               target="_blank"
               rel="noreferrer"
-              className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-[#19212E] border border-white/10 text-xs font-semibold text-[#CBD5E1] hover:text-white min-h-[44px]"
+              className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl btn-3d btn-3d-sm btn-3d-dark text-xs font-bold min-h-[44px]"
             >
               <ExternalLink className="w-4 h-4" />
               <span>Open New Tab</span>
             </a>
+          </div>
+
+          {/* Genuine App & Android APK Share Links for Friends */}
+          <div className="pt-3 border-t border-white/10 space-y-2.5">
+            <div>
+              <h4 className="text-xs font-bold text-white">Share App &amp; APK with Friends</h4>
+              <p className="text-[11px] text-[#8E9AAF] mt-0.5">
+                Real public web link and direct Android APK download — works on any phone.
+              </p>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={shareAppLink}
+                className="inline-flex items-center justify-center gap-2 px-3.5 py-2.5 rounded-xl btn-3d btn-3d-sm btn-3d-blue text-xs font-extrabold cursor-pointer min-h-[42px]"
+              >
+                {appCopied ? <Check className="w-4 h-4" /> : <Copy className="w-4 h-4" />}
+                <span>{appCopied ? 'App Link Copied!' : 'Share App Link'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={shareApkLink}
+                className="inline-flex items-center justify-center gap-2 px-3.5 py-2.5 rounded-xl btn-3d btn-3d-sm btn-3d-gold text-xs font-extrabold cursor-pointer min-h-[42px]"
+              >
+                {apkCopied ? <Check className="w-4 h-4" /> : <Download className="w-4 h-4" />}
+                <span>{apkCopied ? 'APK Link Copied!' : 'Share Android APK'}</span>
+              </button>
+            </div>
           </div>
         </div>
 

@@ -306,18 +306,151 @@ function pickPreferredVoice(
   return voices[0];
 }
 
+// ---------------------------------------------------------------------------
+// Native Android APK TTS Bridge (window.AndroidTTS) + Web Speech API Fallback
+// Android WebView does NOT support window.speechSynthesis, so APK uses
+// native android.speech.tts.TextToSpeech injected by MainActivity.java.
+// ---------------------------------------------------------------------------
+interface AndroidTtsBridge {
+  isAvailable?: () => boolean;
+  isReady?: () => boolean;
+  speak: (
+    text: string,
+    langTag: string,
+    rate: number,
+    pitch: number,
+    volume: number,
+    utteranceId: string
+  ) => void;
+  stop: () => void;
+}
+
+type TtsWindow = Window & {
+  AndroidTTS?: AndroidTtsBridge;
+  __onAndroidTtsDone?: (utteranceId: string) => void;
+};
+
+const pendingAndroidTtsCallbacks = new Map<string, () => void>();
+let activeAndroidTtsCancel = false;
+
+function getAndroidTts(): AndroidTtsBridge | null {
+  if (typeof window === 'undefined') return null;
+  const bridge = (window as TtsWindow).AndroidTTS;
+  if (bridge && typeof bridge.speak === 'function') {
+    return bridge;
+  }
+  return null;
+}
+
+function ensureAndroidTtsCallbackRegistered(): void {
+  if (typeof window === 'undefined') return;
+  const w = window as TtsWindow;
+  if (!w.__onAndroidTtsDone) {
+    w.__onAndroidTtsDone = (utteranceId: string) => {
+      const cb = pendingAndroidTtsCallbacks.get(utteranceId);
+      if (cb) {
+        pendingAndroidTtsCallbacks.delete(utteranceId);
+        cb();
+      }
+    };
+  }
+}
+
 export function isBrowserSpeechSupported(): boolean {
-  return typeof window !== 'undefined' && 'speechSynthesis' in window && typeof SpeechSynthesisUtterance !== 'undefined';
+  if (getAndroidTts()) return true;
+  return (
+    typeof window !== 'undefined' &&
+    'speechSynthesis' in window &&
+    typeof SpeechSynthesisUtterance !== 'undefined'
+  );
 }
 
 export function cancelBrowserSpeech(): void {
+  activeAndroidTtsCancel = true;
+  pendingAndroidTtsCallbacks.clear();
   try {
-    if (isBrowserSpeechSupported()) {
+    const androidTts = getAndroidTts();
+    if (androidTts && typeof androidTts.stop === 'function') {
+      androidTts.stop();
+    }
+  } catch {
+    // ignore
+  }
+  try {
+    if (
+      typeof window !== 'undefined' &&
+      'speechSynthesis' in window &&
+      typeof window.speechSynthesis.cancel === 'function'
+    ) {
       window.speechSynthesis.cancel();
     }
   } catch {
     // ignore
   }
+}
+
+function speakLinesWithAndroidTts(
+  androidTts: AndroidTtsBridge,
+  lines: CommentaryLine[],
+  options: {
+    language: CommentaryLanguage;
+    volume: number;
+    onDone: () => void;
+  }
+): void {
+  ensureAndroidTtsCallbackRegistered();
+  activeAndroidTtsCancel = false;
+  const langTag = options.language === 'hindi' ? 'hi-IN' : 'en-IN';
+  const vol = Math.max(0, Math.min(1, options.volume));
+  let idx = 0;
+
+  const speakOne = (waitRetries = 0) => {
+    if (activeAndroidTtsCancel || idx >= lines.length) {
+      options.onDone();
+      return;
+    }
+
+    // If Android TextToSpeech is still warming up on cold app launch, wait briefly
+    if (typeof androidTts.isReady === 'function' && !androidTts.isReady() && waitRetries < 12) {
+      window.setTimeout(() => speakOne(waitRetries + 1), 250);
+      return;
+    }
+
+    const line = lines[idx];
+    const speakerIdx = idx;
+    idx += 1;
+
+    const uid = `b24-tts-${Date.now()}-${speakerIdx}`;
+    const rate = speakerIdx === 0 ? 1.07 : 0.96;
+    const pitch = speakerIdx === 0 ? 1.05 : 0.85;
+
+    let finished = false;
+    let safetyTimer = 0;
+    const finishLine = () => {
+      if (finished) return;
+      finished = true;
+      window.clearTimeout(safetyTimer);
+      pendingAndroidTtsCallbacks.delete(uid);
+      if (activeAndroidTtsCancel) {
+        options.onDone();
+        return;
+      }
+      window.setTimeout(() => speakOne(0), 140);
+    };
+
+    pendingAndroidTtsCallbacks.set(uid, finishLine);
+    // Safety timer prevents commentary queue from ever getting stuck
+    const estMs = Math.max(4500, Math.min(18000, line.text.length * 110));
+    safetyTimer = window.setTimeout(finishLine, estMs);
+
+    try {
+      androidTts.speak(line.text, langTag, rate, pitch, vol, uid);
+    } catch {
+      finishLine();
+    }
+  };
+
+  speakOne(0);
 }
 
 export function speakLinesWithBrowserVoice(
@@ -328,10 +461,28 @@ export function speakLinesWithBrowserVoice(
     onDone: () => void;
   }
 ): void {
-  if (!isBrowserSpeechSupported() || lines.length === 0) {
+  if (lines.length === 0) {
     options.onDone();
     return;
   }
+
+  // 1. Inside Android APK: use native offline Android TextToSpeech!
+  const androidTts = getAndroidTts();
+  if (androidTts) {
+    speakLinesWithAndroidTts(androidTts, lines, options);
+    return;
+  }
+
+  // 2. Web browsers (Chrome / Laptop / Edge / Safari): use Web Speech API
+  if (
+    typeof window === 'undefined' ||
+    !('speechSynthesis' in window) ||
+    typeof SpeechSynthesisUtterance === 'undefined'
+  ) {
+    options.onDone();
+    return;
+  }
+
   const synth = window.speechSynthesis;
   const voices = synth.getVoices();
   let idx = 0;
@@ -373,3 +524,4 @@ export function speakLinesWithBrowserVoice(
 
   speakOne();
 }
+

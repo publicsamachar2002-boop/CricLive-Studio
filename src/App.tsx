@@ -26,6 +26,7 @@ import type {
   WicketType,
 } from './shared/types.ts';
 import { ballLabel, computeInningsSummary } from './shared/scoringEngine.ts';
+import { getLiveMatchShareUrl, shareLinkNativeOrCopy } from './shared/shareLinks.ts';
 import {
   applyLocalAction,
   applyLocalBall,
@@ -829,11 +830,15 @@ export default function App() {
 
   const copyQuickShareLink = async () => {
     if (!activeMatch) return;
-    const url = `${window.location.origin}/?live=${encodeURIComponent(activeMatch.id)}`;
-    try {
-      await navigator.clipboard.writeText(url);
-      showToast('Live Score Link copied');
-    } catch {
+    const url = getLiveMatchShareUrl(activeMatch.id);
+    const result = await shareLinkNativeOrCopy({
+      title: `Breaking 24 Sports · ${activeMatch.title}`,
+      text: `Watch live cricket score for ${activeMatch.title} on Breaking 24 Sports:`,
+      url,
+    });
+    if (result === 'copied') {
+      showToast('Real Live Score Link copied');
+    } else if (result === 'failed') {
       setTab('stream');
     }
   };

@@ -115,6 +115,13 @@ if (fs.existsSync(manifestPath)) {
     xml = xml.replace('<application', '<application android:hardwareAccelerated="true"');
   }
 
+  // Android 11+ (API 30+) package visibility for Text-to-Speech engine (required for free offline voice!)
+  if (!xml.includes('android.intent.action.TTS_SERVICE')) {
+    const ttsQuery = `    <queries>\n        <intent>\n            <action android:name="android.intent.action.TTS_SERVICE" />\n        </intent>\n    </queries>\n`;
+    xml = xml.replace('</manifest>', `${ttsQuery}</manifest>`);
+    console.log('Added Android 11+ <queries> TTS_SERVICE intent for native free commentary voice.');
+  }
+
   const fullConfig =
     'orientation|keyboardHidden|keyboard|screenSize|locale|smallestScreenSize|screenLayout|uiMode|navigation|density';
   const activityRe = /<activity\b[^>]*android:name="\.MainActivity"[^>]*>/;
@@ -183,6 +190,8 @@ import android.Manifest;
 import android.content.pm.ActivityInfo;
 import android.content.pm.PackageManager;
 import android.os.Bundle;
+import android.speech.tts.TextToSpeech;
+import android.speech.tts.UtteranceProgressListener;
 import android.view.WindowManager;
 import android.webkit.JavascriptInterface;
 import android.webkit.WebSettings;
@@ -190,15 +199,19 @@ import android.webkit.WebView;
 import androidx.core.app.ActivityCompat;
 import androidx.core.content.ContextCompat;
 import com.getcapacitor.BridgeActivity;
+import java.util.Locale;
 
 public class MainActivity extends BridgeActivity {
     private static final int MEDIA_PERM_CODE = 1042;
+    private TextToSpeech tts;
+    private volatile boolean ttsReady = false;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         requestMediaPermissionsIfNeeded();
+        initAndroidTts();
         if (getBridge() != null && getBridge().getWebView() != null) {
             WebView wv = getBridge().getWebView();
             WebSettings settings = wv.getSettings();
@@ -206,7 +219,87 @@ public class MainActivity extends BridgeActivity {
             settings.setJavaScriptEnabled(true);
             settings.setDomStorageEnabled(true);
             wv.addJavascriptInterface(new ScreenBridge(), "AndroidScreen");
+            wv.addJavascriptInterface(new TtsBridge(), "AndroidTTS");
         }
+    }
+
+    private void initAndroidTts() {
+        try {
+            tts = new TextToSpeech(this, status -> {
+                if (status == TextToSpeech.SUCCESS && tts != null) {
+                    ttsReady = true;
+                    Locale hiIn = Locale.forLanguageTag("hi-IN");
+                    int hiSupport = tts.isLanguageAvailable(hiIn);
+                    if (hiSupport >= TextToSpeech.LANG_AVAILABLE) {
+                        tts.setLanguage(hiIn);
+                    } else {
+                        tts.setLanguage(Locale.forLanguageTag("en-IN"));
+                    }
+                    tts.setOnUtteranceProgressListener(new UtteranceProgressListener() {
+                        @Override
+                        public void onStart(String utteranceId) {}
+
+                        @Override
+                        public void onDone(String utteranceId) {
+                            notifyJsTtsDone(utteranceId);
+                        }
+
+                        @Override
+                        public void onError(String utteranceId) {
+                            notifyJsTtsDone(utteranceId);
+                        }
+
+                        @Override
+                        public void onError(String utteranceId, int errorCode) {
+                            notifyJsTtsDone(utteranceId);
+                        }
+                    });
+                }
+            });
+        } catch (Exception ignored) {
+            ttsReady = false;
+        }
+    }
+
+    private void notifyJsTtsDone(final String utteranceId) {
+        if (utteranceId == null) return;
+        final String safeId = utteranceId.replace("\\\\", "").replace("'", "");
+        runOnUiThread(() -> {
+            if (getBridge() != null && getBridge().getWebView() != null) {
+                getBridge().getWebView().evaluateJavascript(
+                    "if(window.__onAndroidTtsDone){window.__onAndroidTtsDone('" + safeId + "');}",
+                    null
+                );
+            }
+        });
+    }
+
+    private Locale pickBestLocale(String langTag) {
+        if (tts == null) return Locale.ENGLISH;
+        String[] candidates = "hi-IN".equals(langTag)
+            ? new String[]{ "hi-IN", "en-IN", "en-US" }
+            : new String[]{ "en-IN", "hi-IN", "en-US" };
+        for (String tag : candidates) {
+            Locale loc = Locale.forLanguageTag(tag);
+            int res = tts.isLanguageAvailable(loc);
+            if (res >= TextToSpeech.LANG_AVAILABLE) {
+                return loc;
+            }
+        }
+        return Locale.getDefault();
+    }
+
+    @Override
+    public void onDestroy() {
+        if (tts != null) {
+            try {
+                tts.stop();
+                tts.shutdown();
+            } catch (Exception ignored) {}
+            tts = null;
+            ttsReady = false;
+        }
+        super.onDestroy();
     }
 
     private void requestMediaPermissionsIfNeeded() {
@@ -240,6 +333,59 @@ public class MainActivity extends BridgeActivity {
         @JavascriptInterface
         public void requestCameraPermission() {
             runOnUiThread(() -> requestMediaPermissionsIfNeeded());
+        }
+    }
+
+    private class TtsBridge {
+        @JavascriptInterface
+        public boolean isAvailable() {
+            return true;
+        }
+
+        @JavascriptInterface
+        public boolean isReady() {
+            return ttsReady && tts != null;
+        }
+
+        @JavascriptInterface
+        public void speak(
+            final String text,
+            final String langTag,
+            final float rate,
+            final float pitch,
+            final float volume,
+            final String utteranceId
+        ) {
+            runOnUiThread(() -> {
+                if (tts == null || !ttsReady || text == null || text.trim().isEmpty()) {
+                    notifyJsTtsDone(utteranceId);
+                    return;
+                }
+                try {
+                    tts.setLanguage(pickBestLocale(langTag));
+                    tts.setSpeechRate(Math.max(0.6f, Math.min(1.6f, rate)));
+                    tts.setPitch(Math.max(0.6f, Math.min(1.6f, pitch)));
+                    Bundle params = new Bundle();
+                    params.putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, Math.max(0f, Math.min(1f, volume)));
+                    int result = tts.speak(text, TextToSpeech.QUEUE_FLUSH, params, utteranceId);
+                    if (result != TextToSpeech.SUCCESS) {
+                        notifyJsTtsDone(utteranceId);
+                    }
+                } catch (Exception ignored) {
+                    notifyJsTtsDone(utteranceId);
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void stop() {
+            runOnUiThread(() -> {
+                if (tts != null) {
+                    try {
+                        tts.stop();
+                    } catch (Exception ignored) {}
+                }
+            });
         }
     }
 }
