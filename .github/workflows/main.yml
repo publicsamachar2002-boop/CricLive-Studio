@@ -42,20 +42,8 @@ jobs:
           distribution: 'temurin'
           java-version: '21'
 
-      - name: Verify pre-installed Android SDK & accept licenses
-        run: |
-          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
-          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
-          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
-          echo "Node: $(node -v) | NPM: $(npm -v)"
-          echo "Java: $(java -version 2>&1 | head -n 1)"
-          echo "SDK dir exists: $(test -d "$SDK_ROOT" && echo yes || echo no)"
-          SDKMANAGER="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
-          if [ -x "$SDKMANAGER" ]; then
-            yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
-          else
-            echo "cmdline-tools/latest/bin/sdkmanager not found at $SDKMANAGER; using pre-installed SDK packages"
-          fi
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
 
       - name: Install npm dependencies
         run: npm install --no-audit --no-fund --legacy-peer-deps
@@ -70,221 +58,52 @@ jobs:
           fi
           npx cap sync android
 
-      - name: Apply Breaking 24 Sports launcher icons
-        run: |
-          for density in mdpi hdpi xhdpi xxhdpi xxxhdpi; do
-            SRC="public/android-icons/ic_launcher_${density}.png"
-            DEST_DIR="android/app/src/main/res/mipmap-${density}"
-            if [ -f "$SRC" ] && [ -d "$DEST_DIR" ]; then
-              cp "$SRC" "$DEST_DIR/ic_launcher.png"
-              cp "$SRC" "$DEST_DIR/ic_launcher_round.png"
-              cp "$SRC" "$DEST_DIR/ic_launcher_foreground.png"
-            fi
-          done
-          # Remove default Capacitor adaptive-icon XMLs so our PNG logo always renders cleanly on all launchers
-          rm -rf android/app/src/main/res/mipmap-anydpi-v26
-          echo "Applied Breaking 24 Sports launcher icons."
-
-      - name: Sync Android versionCode, versionName & required permissions
+      - name: Prepare Android icons, manifest, Gradle & MainActivity
+        id: android_prep
         env:
           APP_VERSION: ${{ steps.meta.outputs.version }}
           BUILD_NUM: ${{ steps.meta.outputs.build_num }}
+        run: node scripts/prepare-android.mjs
+
+      - name: Ensure matching Android SDK platform & licenses
         run: |
-          node --input-type=commonjs -e '
-          const fs = require("fs");
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          COMPILE_SDK="${{ steps.android_prep.outputs.compile_sdk || '37' }}"
+          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "Ensuring Android SDK platform android-${COMPILE_SDK} and platform-tools..."
+          yes | sdkmanager --licenses >/dev/null 2>&1 || true
+          sdkmanager "platform-tools" "platforms;android-${COMPILE_SDK}" || true
 
-          const gradlePath = "android/app/build.gradle";
-          if (fs.existsSync(gradlePath)) {
-            let gradle = fs.readFileSync(gradlePath, "utf8");
-            const ver = process.env.APP_VERSION || "1.3.0";
-            const code = Math.max(1, parseInt(process.env.BUILD_NUM || "1", 10));
-            gradle = gradle.replace(/versionCode\s+\d+/, `versionCode ${code}`);
-            gradle = gradle.replace(/versionName\s+"[^"]*"/, `versionName "${ver}"`);
-            fs.writeFileSync(gradlePath, gradle, "utf8");
-            console.log(`Synced build.gradle -> versionName="${ver}", versionCode=${code}`);
-          }
-
-          const manifestPath = "android/app/src/main/AndroidManifest.xml";
-          if (fs.existsSync(manifestPath)) {
-            let xml = fs.readFileSync(manifestPath, "utf8");
-            const perms = [
-              "android.permission.INTERNET",
-              "android.permission.CAMERA",
-              "android.permission.RECORD_AUDIO",
-              "android.permission.MODIFY_AUDIO_SETTINGS",
-              "android.permission.ACCESS_NETWORK_STATE"
-            ];
-            const missing = perms
-              .filter(p => !xml.includes(p))
-              .map(p => `    <uses-permission android:name="${p}" />`)
-              .join("\n");
-            if (missing) {
-              xml = xml.replace("</manifest>", `${missing}\n</manifest>`);
-              fs.writeFileSync(manifestPath, xml, "utf8");
-              console.log("Injected Android permissions:\n" + missing);
-            } else {
-              console.log("All required Android permissions already present.");
-            }
-            // Declare optional camera & mic hardware features so Play Store / Android allows all devices
-            const features = [
-              "android.hardware.camera",
-              "android.hardware.camera.autofocus",
-              "android.hardware.microphone"
-            ];
-            const missingFeatures = features
-              .filter(f => !xml.includes(f))
-              .map(f => `    <uses-feature android:name="${f}" android:required="false" />`)
-              .join("\n");
-            if (missingFeatures) {
-              xml = xml.replace("</manifest>", `${missingFeatures}\n</manifest>`);
-              console.log("Injected Android features:\n" + missingFeatures);
-            }
-            // Ensure hardware acceleration is explicitly enabled for smooth camera & canvas rendering
-            if (xml.includes("<application") && !xml.includes("android:hardwareAccelerated=")) {
-              xml = xml.replace("<application", "<application android:hardwareAccelerated=\"true\"");
-            }
-            // Enable smooth portrait + landscape auto-rotation for full-screen live broadcast
-            const activityRe = /<activity\b[^>]*android:name="\.MainActivity"[^>]*>/;
-            if (activityRe.test(xml)) {
-              xml = xml.replace(activityRe, (tag) => {
-                let next = tag;
-                if (/android:screenOrientation="[^"]*"/.test(next)) {
-                  next = next.replace(/android:screenOrientation="[^"]*"/, 'android:screenOrientation="fullUser"');
-                } else {
-                  next = next.replace(/>$/, ' android:screenOrientation="fullUser">');
-                }
-                if (!/android:hardwareAccelerated=/.test(next)) {
-                  next = next.replace(/>$/, ' android:hardwareAccelerated="true">');
-                }
-                const fullCfg = 'orientation|keyboardHidden|keyboard|screenSize|locale|smallestScreenSize|screenLayout|uiMode|navigation';
-                if (/android:configChanges="[^"]*"/.test(next)) {
-                  next = next.replace(/android:configChanges="[^"]*"/, `android:configChanges="${fullCfg}"`);
-                } else {
-                  next = next.replace(/>$/, ` android:configChanges="${fullCfg}">`);
-                }
-                return next;
-              });
-              console.log("Enabled fullUser auto-rotation, hardwareAccelerated & configChanges on MainActivity.");
-            }
-            fs.writeFileSync(manifestPath, xml, "utf8");
-          }
-
-          // Upgrade MainActivity.java: runtime camera/mic permissions + native screen rotation JS bridge
-          const mainActivityPath = "android/app/src/main/java/com/breaking24sports/app/MainActivity.java";
-          if (fs.existsSync(mainActivityPath)) {
-            const javaSrc = `package com.breaking24sports.app;
-
-import android.Manifest;
-import android.content.pm.ActivityInfo;
-import android.content.pm.PackageManager;
-import android.os.Bundle;
-import android.webkit.JavascriptInterface;
-import android.webkit.PermissionRequest;
-import android.webkit.WebSettings;
-import android.webkit.WebView;
-import androidx.core.app.ActivityCompat;
-import androidx.core.content.ContextCompat;
-import com.getcapacitor.BridgeActivity;
-import com.getcapacitor.BridgeWebChromeClient;
-import java.util.ArrayList;
-import java.util.List;
-
-public class MainActivity extends BridgeActivity {
-    private static final int MEDIA_PERM_CODE = 1042;
-
-    @Override
-    protected void onCreate(Bundle savedInstanceState) {
-        super.onCreate(savedInstanceState);
-        requestMediaPermissionsIfNeeded();
-        if (this.bridge != null && this.bridge.getWebView() != null) {
-            WebView wv = this.bridge.getWebView();
-            WebSettings settings = wv.getSettings();
-            settings.setMediaPlaybackRequiresUserGesture(false);
-            settings.setJavaScriptEnabled(true);
-            settings.setDomStorageEnabled(true);
-            wv.addJavascriptInterface(new ScreenBridge(), "AndroidScreen");
-            wv.setWebChromeClient(new BridgeWebChromeClient(this.bridge) {
-                @Override
-                public void onPermissionRequest(final PermissionRequest request) {
-                    runOnUiThread(() -> {
-                        List<String> allowed = new ArrayList<>();
-                        for (String res : request.getResources()) {
-                            if (PermissionRequest.RESOURCE_VIDEO_CAPTURE.equals(res)
-                                || PermissionRequest.RESOURCE_AUDIO_CAPTURE.equals(res)) {
-                                allowed.add(res);
-                            }
-                        }
-                        if (!allowed.isEmpty()) {
-                            request.grant(allowed.toArray(new String[0]));
-                        } else {
-                            request.deny();
-                        }
-                    });
-                }
-            });
-        }
-    }
-
-    private void requestMediaPermissionsIfNeeded() {
-        boolean needCam = ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED;
-        boolean needMic = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED;
-        if (needCam || needMic) {
-            ActivityCompat.requestPermissions(
-                this,
-                new String[]{ Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO },
-                MEDIA_PERM_CODE
-            );
-        }
-    }
-
-    private class ScreenBridge {
-        @JavascriptInterface
-        public void setOrientation(final String mode) {
-            runOnUiThread(() -> {
-                if ("landscape".equals(mode)) {
-                    setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE);
-                } else if ("portrait".equals(mode)) {
-                    setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT);
-                } else {
-                    setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_FULL_USER);
-                }
-            });
-        }
-
-        @JavascriptInterface
-        public void requestCameraPermission() {
-            runOnUiThread(() -> requestMediaPermissionsIfNeeded());
-        }
-    }
-}
-`;
-            fs.writeFileSync(mainActivityPath, javaSrc, "utf8");
-            console.log("Patched MainActivity.java with camera/mic runtime permission handler and AndroidScreen rotation bridge.");
-          }
-          '
-
-      - name: Ensure Android local.properties & build debug APK
+      - name: Build installable Android APK (debug-signed)
         working-directory: android
         run: |
           echo "sdk.dir=$ANDROID_HOME" > local.properties
           chmod +x gradlew
           ./gradlew assembleDebug --no-daemon --stacktrace
 
-      - name: Package versioned APK files
+      - name: Verify & package versioned APK files
         run: |
+          APK_SRC="android/app/build/outputs/apk/debug/app-debug.apk"
+          if [ ! -s "$APK_SRC" ]; then
+            echo "ERROR: Built APK not found at $APK_SRC"
+            exit 1
+          fi
           mkdir -p dist-apk
-          cp android/app/build/outputs/apk/debug/app-debug.apk "dist-apk/${{ steps.meta.outputs.apk_name }}"
-          cp android/app/build/outputs/apk/debug/app-debug.apk "dist-apk/Breaking24Sports-latest.apk"
+          cp "$APK_SRC" "dist-apk/${{ steps.meta.outputs.apk_name }}"
+          cp "$APK_SRC" "dist-apk/Breaking24Sports-latest.apk"
           ls -lh dist-apk/
 
-      - name: Upload versioned APK artifact
+      - name: Upload APK Artifact (direct download from Actions)
         uses: actions/upload-artifact@v4
         with:
           name: Breaking24Sports-v${{ steps.meta.outputs.version }}-build${{ steps.meta.outputs.build_num }}-apk
           path: dist-apk/${{ steps.meta.outputs.apk_name }}
           retention-days: 30
+          if-no-files-found: error
 
       - name: Publish GitHub Release with direct APK download
+        continue-on-error: true
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.meta.outputs.tag }}
@@ -292,11 +111,12 @@ public class MainActivity extends BridgeActivity {
           body: |
             Direct Android APK download for **Breaking 24 Sports v${{ steps.meta.outputs.version }}** (Build #${{ steps.meta.outputs.build_num }}).
 
-            - Tap `${{ steps.meta.outputs.apk_name }}` below to download directly on your phone (no ZIP extraction needed).
-            - Includes official Breaking 24 Sports logo & launcher icons, live camera zoom (1×–5×), bilingual Hindi/English scoring console (0–10 + LBW), Play Store Privacy Policy & Terms, and AdSense/AdMob slot.
+            - Tap `${{ steps.meta.outputs.apk_name }}` below to download directly on your Android phone (no ZIP extraction needed).
+            - On your phone, allow **Install unknown apps** when prompted and tap **Install**.
           files: |
             dist-apk/${{ steps.meta.outputs.apk_name }}
             dist-apk/Breaking24Sports-latest.apk
           make_latest: true
+          fail_on_unmatched_files: false
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
