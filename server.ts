@@ -267,6 +267,8 @@ const ALLOWED_RTMP_HOSTS = new Set<string>([
   'b.rtmps.youtube.com',
   'x.rtmps.youtube.com',
   'live-api-s.facebook.com',
+  'live-api.facebook.com',
+  'rtmp-api.facebook.com',
   ...(process.env.ALLOWED_RTMP_HOSTS
     ? process.env.ALLOWED_RTMP_HOSTS.split(',').map((h) => h.trim().toLowerCase()).filter(Boolean)
     : []),
@@ -275,7 +277,8 @@ const ALLOWED_RTMP_HOSTS = new Set<string>([
 function buildValidatedRtmpTarget(rtmpUrlRaw: unknown, streamKeyRaw: unknown): string | null {
   if (typeof rtmpUrlRaw !== 'string' || typeof streamKeyRaw !== 'string') return null;
   const key = streamKeyRaw.trim();
-  if (!/^[A-Za-z0-9._-]{4,120}$/.test(key)) return null;
+  // YouTube keys are alphanumeric/dash/underscore; Facebook Live keys often include query params (?s_bl=...&a=...)
+  if (!/^[A-Za-z0-9._-]{4,120}(\?[A-Za-z0-9._=&-]{1,360})?$/.test(key)) return null;
   let cleanedUrl = rtmpUrlRaw.trim();
   if (!cleanedUrl) cleanedUrl = 'rtmps://a.rtmp.youtube.com/live2';
   let parsed: URL;
@@ -289,7 +292,7 @@ function buildValidatedRtmpTarget(rtmpUrlRaw: unknown, streamKeyRaw: unknown): s
   if (!ALLOWED_RTMP_HOSTS.has(host)) return null;
   const basePath = parsed.pathname.replace(/\/+$/, '');
   const portPart = parsed.port ? `:${parsed.port}` : '';
-  const queryPart = parsed.searchParams.get('backup') === '1' ? '?backup=1' : '';
+  const queryPart = !key.includes('?') && parsed.searchParams.get('backup') === '1' ? '?backup=1' : '';
   return `${parsed.protocol}//${host}${portPart}${basePath}/${key}${queryPart}`;
 }
 
@@ -368,7 +371,7 @@ rtmpWss.on('connection', (ws) => {
             );
             return;
           }
-          const isFacebookTarget = target.includes('live-api-s.facebook.com');
+          const isFacebookTarget = target.includes('facebook.com');
           const targetPlatformLabel = isFacebookTarget ? 'Facebook Live' : target.includes('youtube.com') ? 'YouTube Live' : 'RTMP Live';
           activeMatchId = matchId;
           const session = ensureStreamSession(matchId);
@@ -442,11 +445,14 @@ rtmpWss.on('connection', (ws) => {
             }
           };
 
+          const baseKey = rawKey.split('?')[0] ?? '';
+
           proc.stderr.on('data', (chunk: Buffer) => {
             const text = chunk.toString('utf8');
-            const redacted = rawKey
-              ? text.split(rawKey).join('***')
-              : text;
+            let redacted = rawKey ? text.split(rawKey).join('***') : text;
+            if (baseKey && baseKey.length >= 4 && baseKey !== rawKey) {
+              redacted = redacted.split(baseKey).join('***');
+            }
             const clean = redacted.replace(/\/(live2|rtmp)\/[^\s'"]+/g, '/$1/***');
             stderrTail = (stderrTail + clean).slice(-360);
             if (clean.includes('Output #0') || clean.includes('frame=')) {
@@ -466,13 +472,17 @@ rtmpWss.on('connection', (ws) => {
               ffmpegProc = null;
               started = false;
               const failed = code !== 0 && code !== null;
-              let friendlyError = 'YouTube closed the connection. Verify your Stream Key in YouTube Studio → Go Live.';
+              const keySource = isFacebookTarget
+                ? 'Facebook Live Producer → Use Stream Key'
+                : 'YouTube Studio → Go Live → Stream Key';
+              let friendlyError = `${targetPlatformLabel} closed the connection. Verify your Stream Key in ${keySource}.`;
               if (/connection refused|timed out|network|unreachable|reset by peer/i.test(stderrTail)) {
-                friendlyError = 'Could not reach YouTube RTMP server from this host network. Check internet/firewall or use a dedicated RTMP relay server.';
+                friendlyError = `Could not reach ${targetPlatformLabel} RTMP server from this host network. Check internet/firewall or use a dedicated RTMP relay server.`;
               } else if (/invalid|rejected|403|401|bad/i.test(stderrTail)) {
-                friendlyError = 'YouTube rejected the Stream Key. Copy a fresh Stream Key from YouTube Studio → Go Live.';
+                friendlyError = `${targetPlatformLabel} rejected the Stream Key. Copy a fresh Stream Key from ${keySource}.`;
               }
               if (activeMatchId) {
+                activeRtmpRelays.delete(activeMatchId);
                 const s = ensureStreamSession(activeMatchId);
                 s.rtmpStatus = failed ? 'error' : 'idle';
                 s.rtmpError = failed ? friendlyError : undefined;
@@ -1417,9 +1427,8 @@ app.post('/api/stream/session', (req, res) => {
   // Keep RTMP_STREAM_KEY solely in server memory / process.env (never persist to JSON or
   // return it to browsers).
   const envConfigured = Boolean(process.env.RTMP_INGEST_URL && process.env.RTMP_STREAM_KEY);
-  const clientProvidedKey = Boolean(
-    typeof req.body?.hasStreamKey === 'boolean' ? req.body.hasStreamKey : false
-  );
+  const clientProvidedKey =
+    typeof req.body?.hasStreamKey === 'boolean' ? req.body.hasStreamKey : session.rtmpConfigured;
   session.rtmpConfigured = envConfigured || clientProvidedKey;
 
   if (typeof req.body?.isLive === 'boolean') {

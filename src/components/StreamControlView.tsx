@@ -425,7 +425,10 @@ export const StreamControlView: React.FC<StreamControlViewProps> = ({
               className="flex items-center gap-2"
             >
               <input
-                type="url"
+                type="text"
+                inputMode="url"
+                autoCapitalize="none"
+                autoCorrect="off"
                 value={ytInput}
                 onChange={(e) => setYtInput(e.target.value)}
                 placeholder="https://youtube.com/live/... or @Channel"
@@ -478,7 +481,10 @@ export const StreamControlView: React.FC<StreamControlViewProps> = ({
               className="flex items-center gap-2"
             >
               <input
-                type="url"
+                type="text"
+                inputMode="url"
+                autoCapitalize="none"
+                autoCorrect="off"
                 value={fbInput}
                 onChange={(e) => setFbInput(e.target.value)}
                 placeholder="https://facebook.com/YourPage/live or fb.watch/..."

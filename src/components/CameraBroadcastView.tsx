@@ -1957,8 +1957,16 @@ export const CameraBroadcastView: React.FC<CameraBroadcastViewProps> = ({
     const custom = relayServerUrl.trim();
     if (custom) {
       try {
-        const parsed = new URL(custom.startsWith('ws') ? custom : `wss://${custom}`);
-        const isLocal = parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1';
+        const normalized = custom
+          .replace(/^https:\/\//i, 'wss://')
+          .replace(/^http:\/\//i, 'ws://');
+        const withProto = /^wss?:\/\//i.test(normalized) ? normalized : `wss://${normalized}`;
+        const parsed = new URL(withProto);
+        const host = parsed.hostname.toLowerCase();
+        const isLocal = host === 'localhost' || host === '127.0.0.1';
+        if (!host || host === 'http' || host === 'https' || (!isLocal && !host.includes('.'))) {
+          return null;
+        }
         if (parsed.protocol === 'wss:' || (parsed.protocol === 'ws:' && isLocal)) {
           return `${parsed.protocol}//${parsed.host}/ws/rtmp`;
         }
@@ -1972,17 +1980,32 @@ export const CameraBroadcastView: React.FC<CameraBroadcastViewProps> = ({
     return `${proto}//${window.location.host}/ws/rtmp`;
   };
 
+  const resolvedRelayWsUrl = resolveRelayWsUrl();
+
   const startYoutubeRelay = async () => {
+    if (
+      rtmpWsRef.current &&
+      (rtmpWsRef.current.readyState === WebSocket.OPEN ||
+        rtmpWsRef.current.readyState === WebSocket.CONNECTING)
+    ) {
+      return;
+    }
     const wsUrl = resolveRelayWsUrl();
     if (!wsUrl) {
       setShowYoutubePanel(true);
       setYtStatus('error');
       setYtMessage(
-        label(
-          `Enter your live Web App Server URL below (or open the web app) to push direct RTMP to ${livePlatformName} from APK.`,
-          `APK से सीधे ${livePlatformName} करने के लिए नीचे अपना वेब सर्वर URL डालें या ब्राउज़र ऐप खोलें।`,
-          lang
-        )
+        relayServerUrl.trim()
+          ? label(
+              'Invalid Relay Server URL. Paste a valid https:// or wss:// server URL (e.g. https://your-app.run.app).',
+              'Relay Server URL गलत है। सही https:// या wss:// सर्वर URL डालें (जैसे https://your-app.run.app)।',
+              lang
+            )
+          : label(
+              `Enter your live Web App Server URL below (or open the web app) to push direct RTMP to ${livePlatformName} from APK.`,
+              `APK से सीधे ${livePlatformName} करने के लिए नीचे अपना वेब सर्वर URL डालें या ब्राउज़र ऐप खोलें।`,
+              lang
+            )
       );
       return;
     }
@@ -2079,7 +2102,13 @@ export const CameraBroadcastView: React.FC<CameraBroadcastViewProps> = ({
 
     ws.onerror = () => {
       setYtStatus('error');
-      setYtMessage(label('Could not reach RTMP relay server.', 'RTMP सर्वर से कनेक्ट नहीं हो पाया।', lang));
+      setYtMessage(
+        label(
+          'Could not reach RTMP relay server. Make sure the server URL is published/running with FFmpeg, or Go Live from the web app in Chrome.',
+          'RTMP सर्वर से कनेक्ट नहीं हो पाया। सही published सर्वर URL डालें (FFmpeg चालू हो), या Chrome में वेब ऐप से लाइव करें।',
+          lang
+        )
+      );
     };
 
     ws.onclose = () => {
@@ -2092,7 +2121,21 @@ export const CameraBroadcastView: React.FC<CameraBroadcastViewProps> = ({
       }
       rtmpRecorderRef.current = null;
       rtmpWsRef.current = null;
-      setYtStatus((cur) => (cur === 'live' || cur === 'connecting' ? 'idle' : cur));
+      setYtStatus((cur) => {
+        if (cur === 'connecting') {
+          setYtMessage((prev) =>
+            prev && /connecting|कनेक्ट हो रहा/i.test(prev)
+              ? label(
+                  'Connection closed before stream started. Check your server URL, internet, and Stream Key.',
+                  'स्ट्रीम शुरू होने से पहले कनेक्शन बंद हो गया। सर्वर URL, इंटरनेट और Stream Key चेक करें।',
+                  lang
+                )
+              : prev
+          );
+          return 'error';
+        }
+        return cur === 'live' ? 'idle' : cur;
+      });
     };
   };
 
@@ -2157,6 +2200,17 @@ export const CameraBroadcastView: React.FC<CameraBroadcastViewProps> = ({
   };
 
   const switchLivePlatform = (target: 'youtube' | 'facebook') => {
+    if ((ytStatus === 'live' || ytStatus === 'connecting') && (target === 'facebook') !== isFacebookMode) {
+      setShowYoutubePanel(true);
+      setYtMessage(
+        label(
+          `Stop your active ${livePlatformName} stream before switching to ${target === 'facebook' ? 'Facebook' : 'YouTube'}.`,
+          `प्लेटफ़ॉर्म बदलने से पहले चल रहा ${livePlatformName} रोकें।`,
+          lang
+        )
+      );
+      return;
+    }
     onChangeRtmpUrl(target === 'facebook' ? DEFAULT_FACEBOOK_RTMP_URL : DEFAULT_YOUTUBE_RTMP_URL);
     setYtStatus((cur) => (cur === 'error' ? 'idle' : cur));
     setYtMessage(null);
@@ -2950,7 +3004,10 @@ export const CameraBroadcastView: React.FC<CameraBroadcastViewProps> = ({
                       className="space-y-1.5"
                     >
                       <input
-                        type="url"
+                        type="text"
+                        inputMode="url"
+                        autoCapitalize="none"
+                        autoCorrect="off"
                         value={isFacebookMode ? fbInput : ytInput}
                         onChange={(e) => (isFacebookMode ? setFbInput(e.target.value) : setYtInput(e.target.value))}
                         placeholder={isFacebookMode ? 'https://facebook.com/YourPage/live' : 'https://youtube.com/live/...'}
@@ -3273,7 +3330,7 @@ export const CameraBroadcastView: React.FC<CameraBroadcastViewProps> = ({
         <button
           type="button"
           onClick={() => {
-            if (ytStatus === 'live' && !isFacebookMode) {
+            if ((ytStatus === 'live' || ytStatus === 'connecting') && !isFacebookMode) {
               stopYoutubeRelay();
               return;
             }
@@ -3287,13 +3344,13 @@ export const CameraBroadcastView: React.FC<CameraBroadcastViewProps> = ({
           className="flex flex-col sm:flex-row items-center justify-center gap-1 rounded-xl py-2.5 px-1.5 text-[10px] sm:text-xs font-black btn-3d btn-3d-sm btn-3d-youtube cursor-pointer min-h-[50px]"
         >
           <Youtube className="w-4 h-4 shrink-0" />
-          <span className="truncate">{ytStatus === 'live' && !isFacebookMode ? label('Stop YT', 'रोकें', lang) : label('YouTube', 'यूट्यूब', lang)}</span>
+          <span className="truncate">{(ytStatus === 'live' || ytStatus === 'connecting') && !isFacebookMode ? label('Stop YT', 'रोकें', lang) : label('YouTube', 'यूट्यूब', lang)}</span>
         </button>
 
         <button
           type="button"
           onClick={() => {
-            if (ytStatus === 'live' && isFacebookMode) {
+            if ((ytStatus === 'live' || ytStatus === 'connecting') && isFacebookMode) {
               stopYoutubeRelay();
               return;
             }
@@ -3307,7 +3364,7 @@ export const CameraBroadcastView: React.FC<CameraBroadcastViewProps> = ({
           className="flex flex-col sm:flex-row items-center justify-center gap-1 rounded-xl py-2.5 px-1.5 text-[10px] sm:text-xs font-black btn-3d btn-3d-sm btn-3d-facebook cursor-pointer min-h-[50px]"
         >
           <Facebook className="w-4 h-4 shrink-0" />
-          <span className="truncate">{ytStatus === 'live' && isFacebookMode ? label('Stop FB', 'रोकें', lang) : label('Facebook', 'फेसबुक', lang)}</span>
+          <span className="truncate">{(ytStatus === 'live' || ytStatus === 'connecting') && isFacebookMode ? label('Stop FB', 'रोकें', lang) : label('Facebook', 'फेसबुक', lang)}</span>
         </button>
       </div>
 
@@ -3371,7 +3428,10 @@ export const CameraBroadcastView: React.FC<CameraBroadcastViewProps> = ({
             className="flex flex-col sm:flex-row gap-2"
           >
             <input
-              type="url"
+              type="text"
+              inputMode="url"
+              autoCapitalize="none"
+              autoCorrect="off"
               value={isFacebookMode ? fbInput : ytInput}
               onChange={(e) => (isFacebookMode ? setFbInput(e.target.value) : setYtInput(e.target.value))}
               placeholder={
@@ -3383,7 +3443,7 @@ export const CameraBroadcastView: React.FC<CameraBroadcastViewProps> = ({
             />
             <button
               type="submit"
-              className="px-4 py-2 rounded-xl bg-[#19212E] border border-white/12 text-xs font-bold text-white hover:bg-[#222C3C] cursor-pointer min-h-[42px] shrink-0"
+              className="px-4 py-2 rounded-xl btn-3d btn-3d-sm btn-3d-slate text-xs font-extrabold cursor-pointer min-h-[42px] shrink-0"
             >
               {label('Save Link', 'लिंक सेव', lang)}
             </button>
@@ -3412,10 +3472,13 @@ export const CameraBroadcastView: React.FC<CameraBroadcastViewProps> = ({
 
           {standaloneMode && (
             <input
-              type="url"
+              type="text"
+              inputMode="url"
+              autoCapitalize="none"
+              autoCorrect="off"
               value={relayServerUrl}
               onChange={(e) => setRelayServerUrl(e.target.value)}
-              placeholder="Optional Web Server Relay URL for APK (e.g. wss://your-app.run.app)"
+              placeholder="Relay Server URL for APK (e.g. https://your-app.run.app or wss://...)"
               className="w-full rounded-xl bg-[#0A0D12] border border-white/12 px-3 py-2 text-xs font-mono text-white placeholder-[#64748B]"
             />
           )}
@@ -3443,8 +3506,8 @@ export const CameraBroadcastView: React.FC<CameraBroadcastViewProps> = ({
             <div className={`rounded-lg px-2 py-1.5 border ${streamKey.trim() ? 'bg-[#14532D]/40 border-[#22C55E]/40 text-[#86EFAC]' : 'bg-[#0A0D12] border-white/10 text-[#94A3B8]'}`}>
               {streamKey.trim() ? '✓ Stream Key Set' : '○ Stream Key'}
             </div>
-            <div className={`rounded-lg px-2 py-1.5 border ${!standaloneMode || relayServerUrl.trim() ? 'bg-[#14532D]/40 border-[#22C55E]/40 text-[#86EFAC]' : 'bg-[#F59E0B]/15 border-[#F59E0B]/40 text-[#FDE68A]'}`}>
-              {!standaloneMode || relayServerUrl.trim() ? '✓ Relay Ready' : '! Needs Server'}
+            <div className={`rounded-lg px-2 py-1.5 border ${resolvedRelayWsUrl ? 'bg-[#14532D]/40 border-[#22C55E]/40 text-[#86EFAC]' : 'bg-[#F59E0B]/15 border-[#F59E0B]/40 text-[#FDE68A]'}`}>
+              {resolvedRelayWsUrl ? '✓ Relay Ready' : relayServerUrl.trim() ? '! Invalid URL' : '! Needs Server'}
             </div>
           </div>
 
